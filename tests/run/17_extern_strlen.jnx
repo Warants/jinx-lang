@@ -1,0 +1,16 @@
+// extern "C" with str and *const u8 parameters mapped to libc const char *
+module extern_strlen
+
+extern "C" {
+    fn strlen(s: str) -> usize
+    fn strcmp(a: str, b: str) -> i32
+    fn strnlen(s: *const u8, n: usize) -> usize
+}
+
+fn main() {
+    let n = unsafe { strlen("hello") }
+    let c = unsafe { strcmp("abc", "abd") }
+    let s = "jinx!"
+    let m = unsafe { strnlen(s.ptr, 100) }
+    print(n, c < 0, m)
+}

@@ -1,0 +1,7 @@
+module nd_oob
+fn main() {
+    region r(1.MB, @cpu) {
+        let a = r.zeros<f32>[2, 3]
+        print(a[1, 3])
+    }
+}

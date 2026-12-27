@@ -1,0 +1,45 @@
+// End-to-end version of examples/05_streaming_pipeline.jnx: rank > 1 region allocation,
+// region format, early return err(...) inside a region, ? and result<tensor, str>.
+module streaming
+
+fn emit(max_tokens: usize, fail_at: usize) -> result<usize, str> {
+    let mut emitted: usize = 0
+    region request_mem(1.MB, @cpu) {
+        let buf = request_mem.zeros<f32>[2, 3]
+        for step in 0..max_tokens {
+            let chunk = request_mem.format("tok_{} ", step)
+            if (step as usize) == fail_at {
+                return err("fout bij schrijven")
+            }
+            print(chunk, buf[1, 2])
+            emitted += 1
+        }
+    }
+    return ok(emitted)
+}
+
+fn decode(bad: bool) -> result<tensor<f32>[4], str> {
+    if bad {
+        return err("decode mislukt")
+    }
+    let t: tensor<f32>[4] = [1.0, 2.0, 3.0, 4.0]
+    return ok(t * 2.0)
+}
+
+fn pipeline(bad: bool) -> result<f32, str> {
+    let t = decode(bad)?
+    return ok(t[3])
+}
+
+fn main() {
+    let a = emit(3, 99)
+    print(a.is_ok, a.ok)
+    let b = emit(3, 1)
+    print(b.is_ok, b.err)
+    let c = decode(false)
+    print(c.is_ok, c.ok)
+    let d = pipeline(true)
+    print(d.is_ok, d.err)
+    let e = pipeline(false)?
+    print(e)
+}
