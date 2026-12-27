@@ -1,0 +1,1 @@
+'barrier()' after a divergent early 'return'

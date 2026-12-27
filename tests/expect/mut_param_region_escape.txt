@@ -1,0 +1,3 @@
+region memory from 's' cannot escape: 'stash' may store parameter 'src' into its mut parameter 'dst', which writes back into 'outer'
+region memory from 's' cannot escape: 'wrap' may store parameter 's' into its mut parameter 'd', which writes back into 'outer'
+region memory from 's' cannot escape: 'stash_field' may store parameter 's' into its mut parameter 'h', which writes back into 'holder'

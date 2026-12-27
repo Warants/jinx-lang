@@ -1,0 +1,14 @@
+module barrier_after_divergent_return
+
+dim Rows
+
+kernel fn k(x: tensor<f32>[Rows] @gpu) {
+    let row = block_id().x
+    if row >= Rows { return }
+    let v = x[row]
+    barrier()
+    if row == 0 {
+        return
+    }
+    barrier()
+}
