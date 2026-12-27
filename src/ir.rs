@@ -7,7 +7,14 @@ use crate::check::{signatures, Dev, FnSig, Poly, Ty};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
-pub struct IrModule { pub name: String, pub dims: Vec<(String, Option<i64>)>, pub externs: Vec<String>, pub structs: Vec<String>, pub funcs: Vec<IrFunc> }
+pub struct IrModule { pub name: String, pub dims: Vec<(String, Option<i64>)>, pub externs: Vec<String>, pub structs: Vec<String>, pub funcs: Vec<IrFunc>,
+    /// struct definitions with resolved field types (for C struct emission)
+    pub struct_defs: Vec<(String, Vec<(String, Ty)>)>,
+    /// extern "C" declarations with resolved signatures (emitted as real C prototypes)
+    pub extern_defs: Vec<IrExtern> }
+
+#[derive(Clone, Debug)]
+pub struct IrExtern { pub name: String, pub params: Vec<(String, Ty)>, pub ret: Option<Ty> }
 
 #[derive(Clone, Debug)]
 pub struct IrFunc { pub name: String, pub kind: FnKind, pub params: Vec<(String, Ty)>, pub ret: Option<Ty>, pub body: Vec<IrStmt> }
@@ -17,7 +24,8 @@ pub enum IrStmt {
     Let { name: String, ty: Ty, value: IrExpr },
     Assign { target: IrExpr, op: Option<BinOp>, value: IrExpr },
     RegionEnter { name: String, size: IrExpr, dev: Dev },
-    RegionExit { name: String },
+    /// early = true: exit emitted before a return / ? (the region stays open on the normal path)
+    RegionExit { name: String, early: bool },
     FusedKernel { name: String, body: Vec<IrStmt> },
     For { var: String, iter: IrExpr, body: Vec<IrStmt> },
     If { cond: IrExpr, then: Vec<IrStmt>, els: Vec<IrStmt> },
@@ -25,6 +33,8 @@ pub enum IrStmt {
     Unsafe(Vec<IrStmt>),
     Shared { name: String, ty: Ty },
     Expr(IrExpr),
+    /// lexical nested block: keeps its own C scope (shadowing compiles cleanly)
+    Block(Vec<IrStmt>),
 }
 
 #[derive(Clone, Debug)]
@@ -72,10 +82,11 @@ pub fn lower(m: &Module) -> IrModule {
     let mut dims = Vec::new();
     let mut externs = Vec::new();
     let mut structs = Vec::new();
+    let mut extern_names = Vec::new();
     for it in &m.items {
         match it {
             Item::Dim { names, .. } => for (n, v) in names { dims.push((n.clone(), *v)); if let Some(v) = v { dim_values.insert(n.clone(), *v); } },
-            Item::Extern { fns, .. } => for f in fns { externs.push(f.name.clone()); },
+            Item::Extern { fns, .. } => for f in fns { externs.push(f.name.clone()); extern_names.push(f.name.clone()); },
             Item::Struct(s) => structs.push(s.name.clone()),
             _ => {}
         }
@@ -85,7 +96,18 @@ pub fn lower(m: &Module) -> IrModule {
     for it in &m.items {
         if let Item::Fn(f) = it { funcs.push(lw.func(f)); }
     }
-    IrModule { name: m.name.clone().unwrap_or_else(|| "main".into()), dims, externs, structs, funcs }
+    let mut struct_defs = Vec::new();
+    for it in &m.items {
+        if let Item::Struct(st) = it {
+            let fields = st.fields.iter().map(|f| (f.name.clone(), lw.ty_of(&f.ty))).collect();
+            struct_defs.push((st.name.clone(), fields));
+        }
+    }
+    let extern_defs = extern_names.iter().map(|n| {
+        let sig = lw.sigs.get(n);
+        IrExtern { name: n.clone(), params: sig.map(|s| s.params.clone()).unwrap_or_default(), ret: sig.and_then(|s| s.ret.clone()) }
+    }).collect();
+    IrModule { name: m.name.clone().unwrap_or_else(|| "main".into()), dims, externs, structs, funcs, struct_defs, extern_defs }
 }
 
 impl<'a> Lower<'a> {
@@ -108,7 +130,9 @@ impl<'a> Lower<'a> {
         IrFunc { name: f.name.clone(), kind: f.kind, params, ret: sig.and_then(|s| s.ret), body }
     }
 
-    fn fresh(&mut self, prefix: &str) -> String { self.tmp += 1; format!("{}_{}", prefix, self.tmp) }
+    // compiler temporaries use the reserved prefix __jx_t_; user identifiers are emitted as jxu_<name>,
+    // so a user variable named e.g. jx_ret_1 can never collide with a compiler temporary
+    fn fresh(&mut self, prefix: &str) -> String { self.tmp += 1; format!("__jx_t_{}_{}", prefix, self.tmp) }
 
     fn flush_pre(&mut self, out: &mut Vec<IrStmt>) { out.extend(std::mem::take(&mut self.pre)); }
 
@@ -116,7 +140,7 @@ impl<'a> Lower<'a> {
     /// expression cannot change evaluation order
     fn materialize(&mut self, v: IrExpr) -> IrExpr {
         if matches!(v.kind, IrExprKind::Var(_) | IrExprKind::Int(_) | IrExprKind::Float(_) | IrExprKind::Bool(_) | IrExprKind::Str(_)) { return v; }
-        let t = self.fresh("jx_ord");
+        let t = self.fresh("ord");
         let ty = v.ty.clone();
         self.pre.push(IrStmt::Let { name: t.clone(), ty: ty.clone(), value: v });
         IrExpr { kind: IrExprKind::Var(t), ty }
@@ -184,10 +208,12 @@ impl<'a> Lower<'a> {
                 self.locals.push(HashMap::new());
                 self.bind(name, Ty::Region(name.clone()));
                 self.open_regions.push(name.clone());
-                for s in &body.stmts { self.stmt(s, out); }
+                let mut inner = Vec::new();
+                for s in &body.stmts { self.stmt(s, &mut inner); }
+                out.push(IrStmt::Block(inner));
                 self.open_regions.pop();
                 self.locals.pop();
-                out.push(IrStmt::RegionExit { name: name.clone() });
+                out.push(IrStmt::RegionExit { name: name.clone(), early: false });
             }
             Stmt::For { var, iter, body, .. } => {
                 let iter = self.expr(iter);
@@ -216,18 +242,18 @@ impl<'a> Lower<'a> {
                     // memory, e.g. a scalar computed from a region tensor), then exit every open
                     // region from innermost to outermost, then return.
                     let v = v.map(|v| {
-                        let t = self.fresh("jx_ret");
+                        let t = self.fresh("ret");
                         let ty = v.ty.clone();
                         out.push(IrStmt::Let { name: t.clone(), ty: ty.clone(), value: v });
                         IrExpr { kind: IrExprKind::Var(t), ty }
                     });
-                    for r in self.open_regions.iter().rev() { out.push(IrStmt::RegionExit { name: r.clone() }); }
+                    for r in self.open_regions.iter().rev() { out.push(IrStmt::RegionExit { name: r.clone(), early: true }); }
                     out.push(IrStmt::Return(v));
                 }
             }
             Stmt::Unsafe { body, .. } => { let b = self.block(body); out.push(IrStmt::Unsafe(b)); }
             Stmt::Shared { name, ty, .. } => { let t = self.ty_of(ty); self.bind(name, t.clone()); out.push(IrStmt::Shared { name: name.clone(), ty: t }); }
-            Stmt::Block(b) => { let bb = self.block(b); out.extend(bb); }
+            Stmt::Block(b) => { let bb = self.block(b); out.push(IrStmt::Block(bb)); }
             Stmt::Expr(e) => { let x = self.expr(e); self.flush_pre(out); out.push(IrStmt::Expr(x)); }
         }
     }
@@ -296,13 +322,13 @@ impl<'a> Lower<'a> {
                 // Lower it to: let t = e; if t.is_ok == false { <exit open regions>; return t } ; t.ok
                 let v = self.expr(x);
                 let t = match &v.ty { Ty::Result { ok, .. } => (**ok).clone(), _ => Ty::Unknown };
-                let name = self.fresh("jx_try");
+                let name = self.fresh("try");
                 let rty = v.ty.clone();
                 self.pre.push(IrStmt::Let { name: name.clone(), ty: rty.clone(), value: v });
                 let var = IrExpr { kind: IrExprKind::Var(name.clone()), ty: rty.clone() };
                 let is_ok = IrExpr { kind: IrExprKind::Field { recv: Box::new(var.clone()), name: "is_ok".into() }, ty: Ty::Scalar(Sc::Bool) };
                 let cond = IrExpr { kind: IrExprKind::Binary(BinOp::Eq, Box::new(is_ok), Box::new(IrExpr { kind: IrExprKind::Bool(false), ty: Ty::Scalar(Sc::Bool) })), ty: Ty::Scalar(Sc::Bool) };
-                let mut then: Vec<IrStmt> = self.open_regions.iter().rev().map(|r| IrStmt::RegionExit { name: r.clone() }).collect();
+                let mut then: Vec<IrStmt> = self.open_regions.iter().rev().map(|r| IrStmt::RegionExit { name: r.clone(), early: true }).collect();
                 if self.fn_ret_result {
                     then.push(IrStmt::Return(Some(var)));
                 } else {
@@ -539,7 +565,6 @@ fn int_lit(e: &Expr) -> Option<i64> {
 fn bin_ty(op: BinOp, l: &Ty, r: &Ty) -> Ty {
     use crate::check::{shape_str, Sc};
     let _ = shape_str;
-    if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) { return Ty::Scalar(Sc::Bool); }
     let tensor_like = |t: &Ty| matches!(t, Ty::Tensor { .. } | Ty::Array { .. });
     if op == BinOp::MatMul {
         if let (Ty::Tensor { dtype, shape: sl, dev, layout }, Some(sr)) = (l, r.shape()) {
@@ -549,6 +574,18 @@ fn bin_ty(op: BinOp, l: &Ty, r: &Ty) -> Ty {
             return Ty::Tensor { dtype: dtype.clone(), shape, dev: *dev, layout: *layout };
         }
         return Ty::Unknown;
+    }
+    if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) {
+        // elementwise tensor comparison yields a tensor<bool> of the same shape
+        if tensor_like(l) && tensor_like(r) {
+            let base = if matches!(l, Ty::Tensor { .. }) { l } else { r };
+            return match base {
+                Ty::Tensor { shape, dev, layout, .. } => Ty::Tensor { dtype: "bool".into(), shape: shape.clone(), dev: *dev, layout: *layout },
+                Ty::Array { len, .. } => Ty::Tensor { dtype: "bool".into(), shape: vec![Poly::constant(*len as i64)], dev: Dev::Cpu, layout: Layout::RowMajor },
+                _ => Ty::Scalar(Sc::Bool),
+            };
+        }
+        return Ty::Scalar(Sc::Bool);
     }
     if tensor_like(l) { return l.clone(); }
     if tensor_like(r) { return r.clone(); }
@@ -583,7 +620,7 @@ fn stmts(ss: &[IrStmt], d: usize, o: &mut String) {
             IrStmt::Let { name, ty, value } => o.push_str(&format!("{}let {} : {} = {}\n", pad, name, ty.show(), ex(value))),
             IrStmt::Assign { target, op, value } => o.push_str(&format!("{}{} {}{} {}\n", pad, ex(target), op.map(|x| x.sym()).unwrap_or(""), "=", ex(value))),
             IrStmt::RegionEnter { name, size, dev } => o.push_str(&format!("{}RegionEnter {}({}, {})\n", pad, name, ex(size), dev.name())),
-            IrStmt::RegionExit { name } => o.push_str(&format!("{}RegionExit {}\n", pad, name)),
+            IrStmt::RegionExit { name, .. } => o.push_str(&format!("{}RegionExit {}\n", pad, name)),
             IrStmt::FusedKernel { name, body } => { o.push_str(&format!("{}FusedKernel {} {{\n", pad, name)); stmts(body, d + 1, o); o.push_str(&format!("{}}}\n", pad)); }
             IrStmt::For { var, iter, body } => { o.push_str(&format!("{}for {} in {} {{\n", pad, var, ex(iter))); stmts(body, d + 1, o); o.push_str(&format!("{}}}\n", pad)); }
             IrStmt::If { cond, then, els } => {
@@ -593,6 +630,7 @@ fn stmts(ss: &[IrStmt], d: usize, o: &mut String) {
             IrStmt::Return(v) => o.push_str(&format!("{}return{}\n", pad, v.as_ref().map(|v| format!(" {}", ex(v))).unwrap_or_default())),
             IrStmt::Unsafe(b) => { o.push_str(&format!("{}unsafe {{\n", pad)); stmts(b, d + 1, o); o.push_str(&format!("{}}}\n", pad)); }
             IrStmt::Shared { name, ty } => o.push_str(&format!("{}shared {} : {}\n", pad, name, ty.show())),
+            IrStmt::Block(b) => { o.push_str(&format!("{}block {{\n", pad)); stmts(b, d + 1, o); o.push_str(&format!("{}}}\n", pad)); }
             IrStmt::Expr(e) => o.push_str(&format!("{}{}\n", pad, ex(e))),
         }
     }

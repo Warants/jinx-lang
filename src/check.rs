@@ -678,7 +678,14 @@ impl Checker {
             ExprKind::Float(_) => Val::new(Ty::Scalar(Sc::FloatLit)),
             ExprKind::Str(_) => Val::new(Ty::Scalar(Sc::Str)),
             ExprKind::Bool(_) => Val::new(Ty::Scalar(Sc::Bool)),
-            ExprKind::Size { .. } => Val::new(Ty::Scalar(Sc::Size)),
+            ExprKind::Size { n, unit } => {
+                // size literals must not silently wrap around (e.g. 17179869185.GB)
+                let mult: i64 = match unit.as_str() { "KB" => 1 << 10, "MB" => 1 << 20, "GB" => 1 << 30, "TB" => 1i64 << 40, _ => 1 };
+                if n.checked_mul(mult).is_none() {
+                    self.err(e.span, format!("size literal {}.{} overflows the 64-bit byte range", n, unit));
+                }
+                Val::new(Ty::Scalar(Sc::Size))
+            }
             ExprKind::DeviceLit(_) => Val::new(Ty::Scalar(Sc::Other("device".into()))),
             ExprKind::Ident(n) => {
                 self.mark_used(n);
@@ -757,6 +764,25 @@ impl Checker {
                 for i in indices {
                     let iv = self.expr(i);
                     if let Ty::Scalar(s) = &iv.ty { if !s.is_intlike() && !matches!(s, Sc::Other(_)) { self.err(i.span, format!("index must be an integer, found {}", s.show())); } }
+                }
+                // compile-time bounds check for constant indices into a 1-D tensor/array of known length
+                if indices.len() == 1 {
+                    let len: Option<i64> = match &r.ty {
+                        Ty::Tensor { shape, .. } if shape.len() == 1 => shape[0].as_const(),
+                        Ty::Array { len, .. } => Some(*len as i64),
+                        _ => None,
+                    };
+                    let idx: Option<i64> = match &indices[0].kind {
+                        ExprKind::Int(n) => Some(*n),
+                        ExprKind::Unary { op: UnOp::Neg, expr } => if let ExprKind::Int(n) = &expr.kind { Some(-n) } else { None },
+                        ExprKind::Ident(n) => if self.lookup(n).is_none() { self.dim_values.get(n).copied() } else { None },
+                        _ => None,
+                    };
+                    if let (Some(len), Some(i)) = (len, idx) {
+                        if i < 0 || i >= len {
+                            self.err(indices[0].span, format!("index {} out of bounds for tensor of length {}", i, len));
+                        }
+                    }
                 }
                 match &r.ty {
                     Ty::Tensor { dtype, shape, dev, layout } => {
