@@ -9,6 +9,7 @@ Zoek concreet naar:
 Geef per bevinding: ernst (hoog/midden/laag), exacte plek, waarom het misgaat, en een concrete verbetering. Verzin geen ontbrekende bestanden die niet in dit blok staan.
 
 ---
+> **Bijgewerkt na de laatste afronding:** `examples/02_mlp_fusion.jnx`, `examples/03_attention.jnx` en `examples/05_streaming_pipeline.jnx` hebben nu een `fn main()` en draaien direct met `jinx run`; `write_stdout_bytes` wordt geleverd door de C11-runtime (`fwrite`). `f16`, `bf16` en `fp8` worden compact opgeslagen (2, 2 en 1 byte per element).
 ## SPEC.md
 ```markdown
 # Jinx Language Specification — Fase 0 (v0.1 Draft)
@@ -50,6 +51,9 @@ let x: tensor<f16>[B, S, D] = ...
 ```
 - **Device-plaatsing:** `@cpu`, `@gpu`, of `@auto` (standaard: volgt de aanroeper/target).
 - **Expliciete verplaatsing:** `x.to(@gpu)` — impliciete CPU↔GPU-kopieën zijn verboden (compile-error).
+- `.to(...)` mag alleen op een tensor, een array-literal of een numerieke scalar (bijv. `dot(a, b).to(@cpu)`). `.to(@auto)` is verboden, omdat het de bekende device van de waarde zou wissen.
+- Bekende methoden zijn `.to(@cpu)` / `.to(@gpu)` en `.transpose(a, b)`. Een onbekende methode (bijv. `.reshape(...)`) is een compile-error en wordt niet stil genegeerd. Region-allocators: `r.zeros`, `r.alloc`, `r.ones`, `r.empty`, `r.format`.
+- `as` converteert alleen tussen numerieke types (inclusief dimensiewaarden) en tussen getallen en `bool`. Casts van/naar `str`, pointers, tensors, structs of results zijn een compile-error.
 
 ### Functies & Kernels
 - `fn naam(a: T) -> R` — normale host/systeemfunctie.
@@ -104,20 +108,30 @@ Alle voorbeelden staan in `examples/` en vormen samen de acceptatietest voor de 
 - Elke binding heeft een lexicale `scope_depth`; elke waarde die uit een region komt (`r.alloc`, `r.zeros`, `r.ones`, `r.empty`, `r.format`) draagt `origin_region_name` + `origin_region_depth`, ook als hij in een struct-literal zit.
 - Een region-allocatie krijgt het **device van de region** (`region s(64.MB, @gpu)` → `@gpu`).
 - Fouten: `return` van region-geheugen, gebruik van een region buiten zijn blok, en toekennen van region-geheugen aan een binding met `scope_depth < origin_region_depth` (bijv. een buitenste `let mut`).
+- Een array-literal `[...]` (ook genest `[[...]]`) draagt de region-herkomst van zijn elementen (de diepste region wint), net als een struct-literal. `[s.zeros<f32>[N]]` kan dus niet ontsnappen via `return` of toekenning aan een buitenste binding.
+- Interprocedurale escape via `mut`-parameters: een `mut`-parameter wordt behandeld alsof een toekenning eraan terugschrijft naar het argument van de aanroeper. De checker berekent per functie een samenvatting: welke `mut`-parameter kan worden overschreven met (een deel van) welke andere parameter, ook via lokale variabelen, veldtoekenningen, recursie en doorgeven aan een andere functie. Geeft een aanroep een `mut`-gebonden argument uit een buitenste scope mee, en kan de callee die `mut`-parameter overschrijven met een argument dat region-geheugen uit een diepere region is, dan is dat een compile-error (bijv. stash(outer, x) met fn stash(mut dst, src) { dst = src }, waarbij x uit een region komt). Ook als de callee zelf region-geheugen in een `mut`-parameter opslaat, is de aanroep met een `mut`-binding een compile-error. Een doelbinding die zelf binnen dezelfde region leeft, is toegestaan.
+- Vroege uitgang uit een region: bij een `return` binnen één of meer regions wordt eerst de return-waarde in een tijdelijke variabele berekend, daarna wordt elke open region van binnen naar buiten vrijgegeven (`RegionExit`), en pas dan volgt `return`. Een `?` binnen een region doet hetzelfde op het foutpad: bij een fout worden alle open regions van binnen naar buiten vrijgegeven voordat de fout uit de functie terugkeert. Op het normale pad wordt elke region precies één keer vrijgegeven aan het einde van zijn blok.
 
 ### 5.2 Dimensies
 - Dimensies zijn polynomen over symbolen (`Heads * HeadDim + 1`, `(B + 1) * S`); gelijkheid is algebraïsch (canonieke vorm).
 - Een symbolische `D` is **niet** gelijk aan een literal `4`, tenzij `dim D = 4` of een `where`-clause het bewijst.
 - `where A == B, ...` mag na de return-type van een `fn` en na de generics van een `struct`.
+- Bij een aanroep worden de generics uit de argumentvormen ingevuld; daarna wordt elke `where`-constraint gecontroleerd. Leveren beide kanten een constante op en zijn die ongelijk, dan is dat een compile-error (`where constraint violated`).
+- Bij een struct-literal (bijv. P<2, 3> { ... }) worden de where-constraints van de struct na invulling van de generieke argumenten op dezelfde manier gecontroleerd als bij een functieaanroep: zijn beide kanten constant en ongelijk, dan is dat een compile-error (where constraint violated in struct literal).
+- Een generieke parameter mag niet dezelfde naam hebben als een module-level **constante** `dim` (bijv. `dim B = 2`). Zo'n declaratie is een compile-error. Binnen de functie/struct verwijst de naam altijd naar de generieke parameter, nooit naar de module-constante. Een symbolische module-`dim` zonder waarde (bijv. `dim B`) mag wel dezelfde naam hebben als een generieke parameter.
 
 ### 5.3 Types, `result`, `unsafe`
 - Scalaire types worden strikt gecontroleerd (`let`, operatoren, vergelijkingen, argumenten, returns). Integer-literals passen op elk integer-type, float-literals op elk float-type; verder is een expliciete `as`-cast nodig.
-- Een `result<T, E>` die als losse expressie-statement wordt weggegooid is een compile-error (must-use).
+- Een `result<T, E>` die als losse expressie-statement wordt weggegooid is een compile-error (must-use). Dat geldt ook voor een result als element van een array-literal, als operand van een unaire of binaire operator, of als receiver van een methode.
+- Een `let`-binding van een `result` die nooit gelezen, met `?` uitgepakt of teruggegeven wordt voordat hij uit scope gaat (of overschaduwd wordt), is een compile-error.
+- Een functie met een return-type moet op elk pad eindigen met een `return` (definite return). Een `if` zonder `else`, een `if`/`else` waarvan één tak niet terugkeert, een `for`-lus (kan nul keer lopen) of een slot-expressie zonder `return` telt niet als return. Jinx heeft geen impliciete tail-return.
 - Een `extern "C"`-functie aanroepen buiten `unsafe { ... }` is een compile-error.
 
 ### 5.4 Kernel-contract
 - `shared naam: tensor<...>` alleen binnen `kernel fn`.
 - `barrier()` alleen binnen `kernel fn`.
+- Uniforme control flow: `barrier()` mag niet binnen een divergente tak of lus staan (`if`, `else`, `for`) in een `kernel fn`. Elke thread van het blok moet dezelfde barrier bereiken; anders kan het blok vastlopen. Een `barrier()` ná een `if` (op het uniforme pad) is toegestaan.
+- `barrier()` na een divergente vroege return: als een return binnen een divergente tak of lus (if, else, for) van een kernel fn staat, mag daarna in dezelfde kernel geen barrier() meer volgen. Threads die op dat divergente pad terugkeerden bereiken de barrier niet, waardoor het blok op echte GPU's kan vastlopen. Gebruik in plaats van een vroege return een bewaking if <actief> { ... } rond de globale loads/stores, zodat alle threads aan de barrier deelnemen (examples/04_custom_kernel.jnx volgt deze regel).
 - Layout: `tensor<f16, row_major|col_major|strided>[...]` (standaard `row_major`).
 
 ### 5.5 CLI
@@ -128,6 +142,15 @@ jinx ir    <file.jnx>   JIR tonen (na check): DeviceTransfer, RegionEnter/Region
 jinx run   <file.jnx>   check → JIR → C11 → cc -std=c11 -O2 → uitvoeren
 ```
 De v0.1 C-backend emuleert `@gpu`-tensors in host-geheugen; `DeviceTransfer` is daar alleen een device-tag.
+
+### 5.6 C11-backend (v0.1)
+- Tensoren bewaren hun echte rank en shape. Region-allocaties met rank >= 1 (r.zeros<f32>[B, S, D]) worden ondersteund; het aantal elementen is het product van de dimensies, met overflow-controle.
+- Meerdimensionale indexering a[i, j, ...] (lezen en schrijven, ook +=) is row-major en wordt op runtime op grenzen gecontroleerd.
+- Echte CPU-implementaties: @ (matmul, 2D, batched ND met broadcast van batchdimensies, en matrix-vector), .transpose(a, b) (ook negatieve assen), silu, softmax(x, axis: k) (numeriek stabiel, standaard laatste as) en causal_mask (kolom > rij wordt -inf).
+- region.format("... {} ...", args) maakt een string in de region (vrijgegeven met de region). Ondersteunde argumenten: integers, floats, bool, str.
+- result<T, E> wordt per combinatie van T en E als eigen C-struct { bool is_ok; T ok; E err; } gegenereerd, dus ook result<tensor<f32>[N], str>. ? geeft op het foutpad de fout door, ook als het ok-type van de aanroeper verschilt.
+- extern "C"-parameters van type str of *const u8 worden als const char * doorgegeven, zodat aanroepen van libc-functies zoals strlen zonder pointer-signedness-waarschuwing compileren.
+- Generieke dimensies die als waarde worden gebruikt (bijv. HeadDim as f16) worden op runtime uit de shape van een tensorparameter gelezen.
 
 ```
 
@@ -179,6 +202,28 @@ fn swiglu<B, S, D, H>(
     return (gate * up) @ w.w_down   // [B, S, D] — mismatch is compile-error
 }
 
+// Direct uitvoerbaar met `jinx run examples/02_mlp_fusion.jnx`: kleine concrete tensors
+// (B = 1, S = 2, D = 2, H = 2) door dezelfde generieke swiglu-functie.
+fn main() {
+    region mem(1.MB, @gpu) {
+        let mut x = mem.zeros<f16>[1, 2, 2]
+        x[0, 0, 0] = 1.0
+        x[0, 0, 1] = 2.0
+        x[0, 1, 0] = 0.5
+        x[0, 1, 1] = -1.0
+        let mut g = mem.zeros<f16>[2, 2]
+        g[0, 0] = 1.0
+        g[1, 1] = 1.0
+        let mut u = mem.zeros<f16>[2, 2]
+        u[0, 0] = 2.0
+        u[1, 1] = 0.5
+        let d = mem.ones<f16>[2, 2]
+        let w = SwiGluWeights<2, 2> { w_gate: g, w_up: u, w_down: d }
+        let y = swiglu(x, w)
+        print("swiglu =", y)
+    }
+}
+
 ```
 
 ## examples/03_attention.jnx
@@ -220,6 +265,27 @@ fn run_session() {
     }
 }
 
+// Direct uitvoerbaar met `jinx run examples/03_attention.jnx`: eerst de KV-cache-sessie,
+// daarna causal attention op kleine concrete tensors (B = 1, T = 2, Heads = 2, HeadDim = 2).
+fn main() {
+    run_session()
+    region probe(1.MB, @gpu) {
+        let q = probe.ones<f16>[1, 2, 2, 2]
+        let k = probe.ones<f16>[1, 2, 2, 2]
+        let mut v = probe.zeros<f16>[1, 2, 2, 2]
+        v[0, 0, 0, 0] = 1.0
+        v[0, 0, 0, 1] = 2.0
+        v[0, 0, 1, 0] = 3.0
+        v[0, 0, 1, 1] = 4.0
+        v[0, 1, 0, 0] = 5.0
+        v[0, 1, 0, 1] = 6.0
+        v[0, 1, 1, 0] = 7.0
+        v[0, 1, 1, 1] = 8.0
+        let out = causal_attention(q, k, v)
+        print("attention =", out)
+    }
+}
+
 ```
 
 ## examples/04_custom_kernel.jnx
@@ -238,16 +304,21 @@ kernel fn rms_norm<Rows, Cols>(
     eps: f32,
 ) {
     let row = block_id().x
-    if row >= Rows { return }
+    // Geen vroege 'return' vóór een barrier(): threads met row >= Rows zouden de
+    // barrier() nooit bereiken (deadlock). In plaats daarvan blijft elke thread
+    // deelnemen en worden alleen de globale loads/stores bewaakt met 'if row < Rows'.
+    let active = row < Rows
 
     // Gedeeld blokgeheugen: elke thread schrijft zijn partiële kwadratensom.
     shared partial: tensor<f32>[256]
     let tid = thread_id().x
 
     let mut sum_sq: f32 = 0.0
-    for col in thread_stride(0..Cols) {
-        let val = x[row, col] as f32
-        sum_sq += val * val
+    if active {
+        for col in thread_stride(0..Cols) {
+            let val = x[row, col] as f32
+            sum_sq += val * val
+        }
     }
     partial[tid] = sum_sq
     barrier() // alle threads hebben hun deel geschreven
@@ -256,9 +327,11 @@ kernel fn rms_norm<Rows, Cols>(
     let inv_rms = rsqrt(mean_sq + eps)
     barrier() // iedereen heeft gelezen voordat partial eventueel hergebruikt wordt
 
-    for col in thread_stride(0..Cols) {
-        let normed = (x[row, col] as f32) * inv_rms
-        out[row, col] = (normed * (weight[col] as f32)) as f16
+    if active {
+        for col in thread_stride(0..Cols) {
+            let normed = (x[row, col] as f32) * inv_rms
+            out[row, col] = (normed * (weight[col] as f32)) as f16
+        }
     }
 }
 
@@ -299,6 +372,15 @@ fn stream_tokens(prompt: str, max_tokens: usize) -> result<usize, str> {
     }
 
     return ok(emitted)
+}
+
+// Direct uitvoerbaar met `jinx run examples/05_streaming_pipeline.jnx`:
+// write_stdout_bytes wordt door de Jinx C11-runtime geleverd (fwrite naar stdout).
+fn main() {
+    let r = stream_tokens("hallo", 3)
+    print("emitted:", r.is_ok, r.ok)
+    let e = stream_tokens("hallo", 0)
+    print("empty:", e.is_ok, e.ok)
 }
 
 ```
