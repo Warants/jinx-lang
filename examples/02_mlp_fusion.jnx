@@ -1,0 +1,23 @@
+// 02_mlp_fusion.jnx — SwiGLU MLP met @fused kernel-fusie en compile-time shape-check
+
+module mlp_fusion
+
+dim B, S, D, H
+
+struct SwiGluWeights<D, H> {
+    w_gate: tensor<f16>[D, H] @gpu,
+    w_up:   tensor<f16>[D, H] @gpu,
+    w_down: tensor<f16>[H, D] @gpu,
+}
+
+// @fused dwingt de compiler om matmul + silu + vermenigvuldiging samen te smelten
+// zonder tussentijdse VRAM-buffers te schrijven.
+@fused
+fn swiglu<B, S, D, H>(
+    x: tensor<f16>[B, S, D] @gpu,
+    w: SwiGluWeights<D, H>,
+) -> tensor<f16>[B, S, D] @gpu {
+    let gate = silu(x @ w.w_gate)   // [B, S, H]
+    let up   = x @ w.w_up           // [B, S, H]
+    return (gate * up) @ w.w_down   // [B, S, D] — mismatch is compile-error
+}

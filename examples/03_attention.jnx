@@ -1,0 +1,36 @@
+// 03_attention.jnx — Causal self-attention met KV-cache in een deterministische region
+
+module attention
+
+dim B, T, Heads, HeadDim
+
+struct KvCache<B, MaxT, Heads, HeadDim> {
+    mut k: tensor<f16>[B, MaxT, Heads, HeadDim] @gpu,
+    mut v: tensor<f16>[B, MaxT, Heads, HeadDim] @gpu,
+    mut pos: usize,
+}
+
+@fused
+fn causal_attention<B, T, Heads, HeadDim>(
+    q: tensor<f16>[B, T, Heads, HeadDim] @gpu,
+    k: tensor<f16>[B, T, Heads, HeadDim] @gpu,
+    v: tensor<f16>[B, T, Heads, HeadDim] @gpu,
+) -> tensor<f16>[B, T, Heads, HeadDim] @gpu {
+    let scale: f16 = 1.0 / sqrt(HeadDim as f16)
+    let scores = (q @ k.transpose(-2, -1)) * scale
+    let probs  = softmax(causal_mask(scores), axis: -1)
+    return probs @ v
+}
+
+fn run_session() {
+    // Alle tijdelijke KV-buffers leven in deze region en worden aan het eind
+    // in één O(1)-operatie vrijgegeven (geen GC, geen lifetime-annotaties).
+    region session(2.GB, @gpu) {
+        let mut cache = KvCache<1, 4096, 32, 128> {
+            k: session.zeros<f16>[1, 4096, 32, 128],
+            v: session.zeros<f16>[1, 4096, 32, 128],
+            pos: 0,
+        }
+        print("KV-cache klaar op positie", cache.pos)
+    }
+}

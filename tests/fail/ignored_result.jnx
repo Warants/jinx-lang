@@ -1,0 +1,10 @@
+module ignored_result
+
+fn work() -> result<usize, str> {
+    return ok(1)
+}
+
+fn main() {
+    work()
+    let n = work()
+}

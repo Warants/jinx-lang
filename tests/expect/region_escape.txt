@@ -1,0 +1,2 @@
+region memory from 'scratch' cannot escape: returning it would outlive the region
+region 'scratch' used outside its lexical scope

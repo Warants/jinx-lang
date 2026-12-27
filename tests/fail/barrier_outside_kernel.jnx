@@ -1,0 +1,11 @@
+module barrier_outside_kernel
+
+fn main() {
+    shared tile: tensor<f32>[32]
+    barrier()
+}
+
+kernel fn ok_kernel() {
+    shared tile: tensor<f32>[32]
+    barrier()
+}

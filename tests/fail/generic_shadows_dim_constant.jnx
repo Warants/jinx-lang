@@ -1,0 +1,17 @@
+module generic_shadows_dim_constant
+
+dim B = 2
+dim D
+
+struct S<B> {
+    x: tensor<f32>[B] @cpu,
+}
+
+fn f<B>(x: tensor<f32>[B] @cpu) -> tensor<f32>[B] @cpu {
+    return x
+}
+
+// symbolic module dims (no constant) may share a name with a generic: OK
+fn g<D>(x: tensor<f32>[D] @cpu) -> tensor<f32>[D] @cpu {
+    return x
+}

@@ -1,0 +1,12 @@
+module barrier_divergent
+
+kernel fn k(x: tensor<f32>[4] @gpu) {
+    if x[0] > 0.0 {
+        barrier()
+    }
+    for i in 0..2 {
+        barrier()
+    }
+    if x[0] > 0.0 { let q = 1 } else { barrier() }
+    barrier()
+}

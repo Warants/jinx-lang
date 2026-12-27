@@ -1,0 +1,15 @@
+module scalar_type_mismatch
+
+fn takes_f32(x: f32) -> f32 {
+    return x
+}
+
+fn bad() -> f32 {
+    let a: f16 = 1.0
+    let b: f32 = 2.0
+    let c = a + b
+    let n: usize = 3
+    let d: f32 = n
+    let e = takes_f32(a)
+    return n
+}

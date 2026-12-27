@@ -1,0 +1,12 @@
+module to_auto_and_non_tensor
+
+fn main() {
+    let s = "abc"
+    let t = s.to(@gpu)
+    let n: i32 = 3
+    let m = n.to(@auto)
+    let g = [1.0, 2.0].to(@gpu)
+    let h = g.to(@auto)
+    let c: tensor<f32>[2] @cpu = [1.0, 2.0]
+    let k = h + c
+}

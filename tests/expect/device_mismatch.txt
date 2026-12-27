@@ -1,0 +1,2 @@
+device mismatch: cannot apply '+' to @gpu tensor and @cpu tensor
+device mismatch for binding 'd': declared @gpu but value is @cpu

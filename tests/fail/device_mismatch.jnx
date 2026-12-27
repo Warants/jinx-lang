@@ -1,0 +1,12 @@
+module device_mismatch
+
+dim N = 4
+
+fn main() {
+    let a: tensor<f32>[N] @gpu = [1.0, 2.0, 3.0, 4.0].to(@gpu)
+    let b: tensor<f32>[N] @cpu = [1.0, 2.0, 3.0, 4.0]
+    let c = a + b
+    let d: tensor<f32>[N] @gpu = b
+    let e = a.to(@cpu) + b
+    print("e =", e)
+}

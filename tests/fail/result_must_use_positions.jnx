@@ -1,0 +1,25 @@
+module result_must_use_positions
+
+fn work() -> result<usize, str> {
+    return ok(1)
+}
+
+fn main() {
+    let xs = [work()]
+    let y = work() + 1
+    let z = -work()
+    let w = work()
+    let v = work()
+    let n = v?
+    let u = work()
+    print("n =", n)
+}
+
+fn pass_on() -> result<usize, str> {
+    let r = work()
+    return r
+}
+
+fn recv() {
+    let q = work().transpose(0, 0)
+}

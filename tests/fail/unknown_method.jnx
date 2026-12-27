@@ -1,0 +1,8 @@
+module unknown_method
+
+fn f(x: tensor<f32>[2, 6] @cpu) {
+    let y = x.reshape(3, 4)
+    let w = x.totally_unknown_method(1)
+    let t = x.transpose(-2, -1)
+    let g = x.to(@cpu)
+}

@@ -1,0 +1,4 @@
+invalid cast: cannot cast str to i32
+invalid cast: cannot cast str to bool
+invalid cast: cannot cast f32 to str
+invalid cast: cannot cast tensor<f32>[4] @cpu to i32

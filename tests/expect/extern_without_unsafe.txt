@@ -1,0 +1,1 @@
+call to extern function 'write_stdout_bytes' requires an 'unsafe' block

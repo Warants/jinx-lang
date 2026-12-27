@@ -1,0 +1,2 @@
+'shared' buffer 'tile' is only allowed inside a 'kernel fn'
+'barrier()' is only allowed inside a 'kernel fn'

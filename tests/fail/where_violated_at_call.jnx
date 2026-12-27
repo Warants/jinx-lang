@@ -1,0 +1,12 @@
+module where_violated_at_call
+
+fn need<A, B>(x: tensor<f32>[A] @cpu, y: tensor<f32>[B] @cpu) where A == B {
+    print("ok")
+}
+
+fn main() {
+    let a: tensor<f32>[2] @cpu = [1.0, 2.0]
+    let b: tensor<f32>[3] @cpu = [1.0, 2.0, 3.0]
+    need(a, b)
+    need(a, a)
+}

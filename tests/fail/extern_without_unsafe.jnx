@@ -1,0 +1,10 @@
+module extern_without_unsafe
+
+extern "C" {
+    fn write_stdout_bytes(ptr: *const u8, len: usize) -> i32
+}
+
+fn main() {
+    let rc = write_stdout_bytes("hi".ptr, 2)
+    let ok_rc = unsafe { write_stdout_bytes("hi".ptr, 2) }
+}

@@ -1,0 +1,18 @@
+module region_escape
+
+dim N = 4
+
+fn leak() -> tensor<f16>[N] @gpu {
+    region scratch(64.MB, @gpu) {
+        let buf = scratch.zeros<f16>[N]
+        return buf
+    }
+    return scratch.zeros<f16>[N]
+}
+
+fn outside() {
+    region scratch(64.MB, @gpu) {
+        print("inside")
+    }
+    let late = scratch.zeros<f16>[N]
+}

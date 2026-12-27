@@ -1,0 +1,1 @@
+region memory from 's' cannot escape: returning it would outlive the region

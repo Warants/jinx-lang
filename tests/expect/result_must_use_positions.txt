@@ -1,0 +1,5 @@
+result<usize, str> value used as array literal element
+result<usize, str> value used as operand of a binary operator
+result<usize, str> value used as operand of a unary operator
+unused result<usize, str> binding 'w'
+result<usize, str> value used as receiver of a method call

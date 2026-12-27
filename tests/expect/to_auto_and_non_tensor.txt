@@ -1,0 +1,2 @@
+'.to' can only be applied to a tensor, an array literal or a numeric scalar, found str
+'.to(@auto)' is not allowed

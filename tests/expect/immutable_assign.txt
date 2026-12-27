@@ -1,0 +1,3 @@
+cannot assign to immutable binding 'x'
+cannot assign to immutable binding 'z'
+cannot assign to immutable binding 'src'

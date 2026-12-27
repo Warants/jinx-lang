@@ -1,0 +1,3 @@
+shape mismatch for binding 'y': declared [4] but value has shape [D]
+argument 'x' of 'takes_four' expects [4] but got [D]
+inner dimension D != HeadDim*Heads

@@ -1,0 +1,4 @@
+cannot apply '+' to f16 and f32
+expected f32 but found usize
+argument 'x' of 'takes_f32' expects f32 but got f16
+return value of 'bad': expected f32 but found usize

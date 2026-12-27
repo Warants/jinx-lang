@@ -1,0 +1,3 @@
+region memory from 's' cannot escape: returning it would outlive the region
+region memory from 's' cannot escape: assignment target 'outer' lives in an outer scope
+region memory from 't' cannot escape: assignment target 'outer2' lives in an outer scope

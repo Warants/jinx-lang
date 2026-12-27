@@ -1,0 +1,2 @@
+generic parameter 'B' of this struct shadows the module-level constant 'dim B = 2'
+generic parameter 'B' of this function shadows the module-level constant 'dim B = 2'

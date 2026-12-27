@@ -1,0 +1,11 @@
+module region_device_mismatch
+
+dim N = 4
+
+fn main() {
+    let host: tensor<f32>[N] @cpu = [1.0, 2.0, 3.0, 4.0].to(@cpu)
+    region scratch(64.MB, @gpu) {
+        let buf = scratch.zeros<f32>[N]
+        let sum = buf + host
+    }
+}

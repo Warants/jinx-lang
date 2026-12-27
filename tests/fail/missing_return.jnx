@@ -1,0 +1,34 @@
+module missing_return
+
+fn f() -> f32 {
+    let x: f32 = 1.0
+}
+
+fn g(c: bool) -> f32 {
+    if c { return 1.0 }
+}
+
+fn h(c: bool) -> f32 {
+    if c { return 1.0 } else { let x = 2.0 }
+}
+
+fn l() -> f32 {
+    for i in 0..3 { return 1.0 }
+}
+
+fn tail() -> f32 {
+    let x: f32 = 1.0
+    x
+}
+
+// OK: every path returns
+fn ok1(c: bool) -> f32 {
+    if c { return 1.0 } else if c == false { return 2.0 } else { return 3.0 }
+}
+fn ok2() -> f32 {
+    region s(1.MB, @cpu) { return 1.0 }
+    return 2.0
+}
+fn ok3() {
+    let x = 1
+}

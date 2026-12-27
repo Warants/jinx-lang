@@ -1,0 +1,29 @@
+module array_literal_region_escape
+
+dim N = 4
+
+fn leak() -> tensor<f32>[1] @cpu {
+    region s(1.MB, @cpu) {
+        return [s.zeros<f32>[N]]
+    }
+    return [[0.0, 0.0, 0.0, 0.0]]
+}
+
+fn leak_nested() -> tensor<f32>[1] @cpu {
+    region s(1.MB, @cpu) {
+        return [[s.zeros<f32>[N]]]
+    }
+    return [[[0.0, 0.0, 0.0, 0.0]]]
+}
+
+fn main() {
+    let mut outer = [[0.0, 0.0, 0.0, 0.0]]
+    region s(1.MB, @cpu) {
+        outer = [s.zeros<f32>[N]]
+    }
+    let mut outer2 = [[""]]
+    region t(1.MB, @cpu) {
+        let tmp = [t.format("x")]
+        outer2 = tmp
+    }
+}

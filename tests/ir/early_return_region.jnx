@@ -1,0 +1,16 @@
+module early_return_region
+
+fn nested(c: bool) -> usize {
+    region outer(1.MB, @cpu) {
+        region inner(1.MB, @cpu) {
+            let b = inner.zeros<f32>[4]
+            if c { return 1 }
+        }
+        if c { return 2 }
+    }
+    return 3
+}
+
+fn main() {
+    print("n =", nested(true))
+}

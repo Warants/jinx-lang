@@ -1,0 +1,2 @@
+region memory from 'scratch' cannot escape: assignment target 'saved' lives in an outer scope
+region memory from 'cache' cannot escape: assignment target 'holder' lives in an outer scope

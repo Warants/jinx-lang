@@ -1,0 +1,23 @@
+module symbolic_vs_literal_dim
+
+dim B, D, Heads, HeadDim
+
+fn takes_four(x: tensor<f32>[4]) {
+    print("four")
+}
+
+fn symbolic(x: tensor<f32>[D] @cpu) {
+    let y: tensor<f32>[4] @cpu = x
+    takes_four(x)
+}
+
+// proven equal by a where clause: OK
+fn merged<B, D, Heads, HeadDim>(x: tensor<f16>[B, D] @gpu, w: tensor<f16>[Heads * HeadDim, D] @gpu) -> tensor<f16>[B, Heads * HeadDim] @gpu where D == Heads * HeadDim {
+    let y: tensor<f16>[B, D] @gpu = x @ w
+    return y
+}
+
+// not proven equal: compile error
+fn unproven<B, D, Heads, HeadDim>(x: tensor<f16>[B, D] @gpu, w: tensor<f16>[Heads * HeadDim, D] @gpu) -> tensor<f16>[B, D] @gpu {
+    return x @ w
+}

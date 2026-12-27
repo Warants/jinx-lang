@@ -1,0 +1,18 @@
+module region_outer_assign
+
+dim N = 4
+
+fn main() {
+    let mut saved: tensor<f32>[N] @gpu = [0.0, 0.0, 0.0, 0.0].to(@gpu)
+    region scratch(64.MB, @gpu) {
+        saved = scratch.zeros<f32>[N]
+    }
+    let mut holder = Kv { k: [0.0, 0.0, 0.0, 0.0].to(@gpu) }
+    region cache(64.MB, @gpu) {
+        holder = Kv { k: cache.zeros<f32>[N] }
+    }
+}
+
+struct Kv {
+    mut k: tensor<f32>[N] @gpu,
+}

@@ -1,0 +1,16 @@
+module shape_mismatch
+
+dim B, S, D, H
+
+@fused
+fn bad_matmul(x: tensor<f16>[B, S, D] @gpu, w: tensor<f16>[H, D] @gpu) -> tensor<f16>[B, S, D] @gpu {
+    return x @ w
+}
+
+fn bad_add(a: tensor<f32>[B, D] @cpu, b: tensor<f32>[B, H] @cpu) -> tensor<f32>[B, D] @cpu {
+    return a + b
+}
+
+fn bad_return(x: tensor<f16>[B, S, D] @gpu, w: tensor<f16>[D, H] @gpu) -> tensor<f16>[B, S, D] @gpu {
+    return x @ w
+}

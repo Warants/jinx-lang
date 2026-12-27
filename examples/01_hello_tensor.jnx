@@ -1,0 +1,17 @@
+// 01_hello_tensor.jnx — Basis-syntax, compile-time shapes en expliciete device-plaatsing
+
+module hello_tensor
+
+dim N = 4
+
+fn main() {
+    let a: tensor<f32>[N] @gpu = [1.0, 2.0, 3.0, 4.0].to(@gpu)
+    let b: tensor<f32>[N] @gpu = [10.0, 20.0, 30.0, 40.0].to(@gpu)
+
+    // Element-wise optelling + dot-product op de GPU
+    let c: tensor<f32>[N] @gpu = a + b
+    let score: f32 = dot(a, b).to(@cpu)
+
+    print("score =", score)
+    print("c =", c.to(@cpu))
+}

@@ -1,0 +1,12 @@
+module region_early_return_escape
+
+dim N = 4
+
+fn leak(c: bool) -> tensor<f32>[N] @cpu {
+    region s(1.MB, @cpu) {
+        let b = s.zeros<f32>[N]
+        if c { return b }
+        return [0.0, 0.0, 0.0, 0.0]
+    }
+    return [0.0, 0.0, 0.0, 0.0]
+}

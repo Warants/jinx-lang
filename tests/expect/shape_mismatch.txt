@@ -1,0 +1,3 @@
+cannot matmul [B, S, D] with [H, D]: inner dimension D != H
+shape mismatch: cannot apply '+' to [B, D] and [B, H]
+return shape mismatch in 'bad_return': declared [B, S, D] but returned [B, S, H]
