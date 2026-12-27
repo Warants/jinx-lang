@@ -229,7 +229,7 @@ impl CGen {
             self.out.push_str("    jx_heap_sweep(NULL, 0);\n    jx_heap_pop();\n");
             self.out.push_str("}\n");
         }
-        if m.funcs.iter().any(|f| f.name == "main") { self.out.push_str("\nint main(void) {\n    jxu_main();\n    return 0;\n}\n"); }
+        if m.funcs.iter().any(|f| f.name == "main") { self.out.push_str("\nint main(void) {\n    jx_binary_stdout();\n    jxu_main();\n    return 0;\n}\n"); }
     }
 
     fn bind(&mut self, n: &str, t: &Ty) -> String {

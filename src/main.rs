@@ -95,10 +95,15 @@ fn main() {
             } else {
                 cmd.args(["-std=c11", "-O2", "-Wall", "-Wextra"]).arg(&cfile).arg("-o").arg(&bin).arg("-lm");
             }
-            let st = cmd.status();
+            // Capture compiler diagnostics: printed only when compilation fails, so jinx run
+            // stdout is exactly the program output (MSVC writes warnings to stdout).
+            let st = cmd.output();
             match st {
-                Ok(s) if s.success() => {}
-                Ok(_) => { eprintln!("jinx: C compilation failed (generated C kept at {})", cfile.display()); exit(1); }
+                Ok(ref o) if o.status.success() => {}
+                Ok(o) => {
+                    eprint!("{}", String::from_utf8_lossy(&o.stdout));
+                    eprint!("{}", String::from_utf8_lossy(&o.stderr));
+                    eprintln!("jinx: C compilation failed (generated C kept at {})", cfile.display()); exit(1); }
                 Err(e) => { eprintln!("jinx: cannot run C compiler '{}': {} (install a C11 compiler or set CC)", cc, e); exit(2); }
             }
             let st = Command::new(&bin).status();

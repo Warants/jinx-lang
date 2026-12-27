@@ -1,0 +1,3 @@
+# Keep LF line endings on every platform (Windows checkouts otherwise get CRLF, which breaks
+# exact-output and expected-error comparisons in tests/run_tests.sh).
+* text=auto eol=lf
