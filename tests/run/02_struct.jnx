@@ -1,0 +1,22 @@
+module t02
+struct Inner {
+    v: i64,
+}
+struct Point {
+    x: i32,
+    y: f64,
+    label: str,
+    inner: Inner,
+    data: tensor<f32>[3],
+}
+fn make() -> Point {
+    return Point { x: 3, y: 0.25, label: "pt", inner: Inner { v: 9 }, data: [1.0, 2.0, 3.0] * 2.0 }
+}
+fn sum_x(p: Point) -> i32 {
+    return p.x + (p.inner.v as i32)
+}
+fn main() {
+    let p = make()
+    print(p.x, p.y, p.label, p.inner.v, p.data, p.data[1])
+    print(sum_x(p))
+}
