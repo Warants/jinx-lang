@@ -12,9 +12,13 @@ typedef struct { const char *ptr; size_t len; } jx_str;
 
 /* element types of tensors (fix 7: typed tensor storage) */
 enum { JX_F32 = 0, JX_F64 = 1, JX_I32 = 2, JX_I64 = 3, JX_BOOL = 4, JX_U8 = 5, JX_I8 = 6, JX_I16 = 7, JX_U16 = 8, JX_U32 = 9, JX_U64 = 10, JX_USIZE = 11 };
-typedef struct { void *data; size_t len; const char *dev; int32_t dtype; } jx_tensor;
+/* shape: real dimensions (rank 0 = unknown/flat, treated as 1-D of length len) */
+#define JX_MAX_RANK 8
+typedef struct { void *data; size_t len; const char *dev; int32_t dtype; int32_t rank; int64_t shape[JX_MAX_RANK]; } jx_tensor;
+/* generic result<T, E>: one C struct per (T, E) pair is emitted by the code generator, e.g.
+   typedef struct { bool is_ok; jx_tensor ok; jx_str err; } jx_res_tensor_str; */
+typedef struct { int32_t kind; int64_t i; uint64_t u; double f; jx_str s; } jx_fmt_arg;
 typedef struct { char *base; size_t cap; size_t used; const char *dev; } jx_region;
-typedef struct { bool is_ok; size_t ok; jx_str err; } jx_result;
 
 static inline void jx_fail(const char *msg) { fprintf(stderr, "jinx runtime: %s\n", msg); abort(); }
 
@@ -83,6 +87,9 @@ static inline size_t jx_bytes(int64_t n, int32_t dt) {
     if ((uint64_t)n > (uint64_t)SIZE_MAX / es) jx_fail("tensor size overflow");
     return (size_t)n * es;
 }
+
+static inline int32_t jx_rank(jx_tensor t) { return t.rank > 0 ? t.rank : 1; }
+static inline int64_t jx_dim(jx_tensor t, int32_t i) { return t.rank > 0 ? t.shape[i] : (int64_t)t.len; }
 
 /* ---- element access (as double / int64 / uint64) ---- */
 static inline double jx_get_f(const jx_tensor *t, size_t i) {
@@ -179,6 +186,35 @@ static inline void jx_tensor_set_i64(jx_tensor t, int64_t i, int64_t v) {
     if (jx_dtype_is_float(t.dtype)) jx_put_f(&t, (size_t)i, (double)v); else jx_put_i(&t, (size_t)i, v);
 }
 
+/* multi-dimensional indexing (row-major): bounds-checked flat offset */
+static inline size_t jx_flat_index(jx_tensor t, const int64_t *idx, int32_t n) {
+    int32_t r = jx_rank(t);
+    if (n != r) { fprintf(stderr, "jinx runtime: %d indices given for tensor of rank %d\n", n, r); abort(); }
+    size_t off = 0;
+    for (int32_t i = 0; i < n; i++) {
+        int64_t d = jx_dim(t, i);
+        if (idx[i] < 0 || idx[i] >= d) {
+            fprintf(stderr, "jinx runtime: tensor index %lld out of bounds for dimension %d of size %lld\n", (long long)idx[i], i, (long long)d);
+            abort();
+        }
+        off = off * (size_t)d + (size_t)idx[i];
+    }
+    if (off >= t.len && t.len > 0) jx_fail("tensor index out of bounds");
+    return off;
+}
+static inline double jx_tensor_getn_f64(jx_tensor t, const int64_t *idx, int32_t n) { return jx_get_f(&t, jx_flat_index(t, idx, n)); }
+static inline float jx_tensor_getn_f32(jx_tensor t, const int64_t *idx, int32_t n) { return (float)jx_tensor_getn_f64(t, idx, n); }
+static inline int64_t jx_tensor_getn_i64(jx_tensor t, const int64_t *idx, int32_t n) { return jx_get_i(&t, jx_flat_index(t, idx, n)); }
+static inline bool jx_tensor_getn_bool(jx_tensor t, const int64_t *idx, int32_t n) { return jx_tensor_getn_i64(t, idx, n) != 0; }
+static inline void jx_tensor_setn_f64(jx_tensor t, const int64_t *idx, int32_t n, double v) {
+    size_t i = jx_flat_index(t, idx, n);
+    if (jx_dtype_is_float(t.dtype)) jx_put_f(&t, i, v); else jx_put_i(&t, i, (int64_t)v);
+}
+static inline void jx_tensor_setn_i64(jx_tensor t, const int64_t *idx, int32_t n, int64_t v) {
+    size_t i = jx_flat_index(t, idx, n);
+    if (jx_dtype_is_float(t.dtype)) jx_put_f(&t, i, (double)v); else jx_put_i(&t, i, v);
+}
+
 /* ---- fix 13: checked integer division / modulo ---- */
 static inline int64_t jx_idiv_i64(int64_t a, int64_t b) {
     if (b == 0) jx_fail("integer division by zero");
@@ -234,13 +270,13 @@ static inline void jx_print_tensor(jx_tensor t) {
 }
 
 static inline jx_tensor jx_tensor_new(size_t n, int32_t dt, const char *dev) {
-    jx_tensor t = { jx_heap_alloc(jx_bytes((int64_t)n, dt)), n, dev, dt };
+    jx_tensor t = { jx_heap_alloc(jx_bytes((int64_t)n, dt)), n, dev, dt, 1, { (int64_t)n } };
     return t;
 }
 
 /* array literal: src points to 'n' elements of type 'src_dt' */
 static inline jx_tensor jx_tensor_from(const void *src, size_t n, int32_t src_dt, int32_t dt) {
-    jx_tensor s = { (void *)src, n, "@cpu", src_dt };
+    jx_tensor s = { (void *)src, n, "@cpu", src_dt, 1, { (int64_t)n } };
     jx_tensor t = jx_tensor_new(n, dt, "@cpu");
     for (size_t i = 0; i < n; i++) {
         if (jx_dtype_is_float(dt)) jx_put_f(&t, i, jx_get_f(&s, i));
@@ -293,6 +329,8 @@ static inline jx_tensor jx_ewise(jx_tensor a, jx_tensor b, int op) {
     if (a.len != b.len) { fprintf(stderr, "jinx runtime: tensor length mismatch (%zu vs %zu)\n", a.len, b.len); abort(); }
     if (op < 0 || op > 10) jx_fail("unsupported tensor operator");
     jx_tensor r = jx_tensor_new(a.len, jx_result_dtype(a.dtype, op), a.dev);
+    r.rank = a.rank > 0 ? a.rank : b.rank;
+    for (int32_t d = 0; d < JX_MAX_RANK; d++) r.shape[d] = a.rank > 0 ? a.shape[d] : b.shape[d];
     for (size_t i = 0; i < a.len; i++)
         jx_elem_op(&r, i, a.dtype, jx_get_f(&a, i), jx_get_f(&b, i), jx_get_i(&a, i), jx_get_i(&b, i), jx_get_u(&a, i), jx_get_u(&b, i), op);
     return r;
@@ -300,6 +338,8 @@ static inline jx_tensor jx_ewise(jx_tensor a, jx_tensor b, int op) {
 static inline jx_tensor jx_scalar_r(jx_tensor a, double sf, int64_t si, int op) {
     if (op < 0 || op > 10) jx_fail("unsupported tensor operator");
     jx_tensor r = jx_tensor_new(a.len, jx_result_dtype(a.dtype, op), a.dev);
+    r.rank = a.rank;
+    for (int32_t d = 0; d < JX_MAX_RANK; d++) r.shape[d] = a.shape[d];
     for (size_t i = 0; i < a.len; i++)
         jx_elem_op(&r, i, a.dtype, jx_get_f(&a, i), sf, jx_get_i(&a, i), si, jx_get_u(&a, i), (uint64_t)si, op);
     return r;
@@ -307,6 +347,8 @@ static inline jx_tensor jx_scalar_r(jx_tensor a, double sf, int64_t si, int op) 
 static inline jx_tensor jx_scalar_l(double sf, int64_t si, jx_tensor a, int op) {
     if (op < 0 || op > 10) jx_fail("unsupported tensor operator");
     jx_tensor r = jx_tensor_new(a.len, jx_result_dtype(a.dtype, op), a.dev);
+    r.rank = a.rank;
+    for (int32_t d = 0; d < JX_MAX_RANK; d++) r.shape[d] = a.shape[d];
     for (size_t i = 0; i < a.len; i++)
         jx_elem_op(&r, i, a.dtype, sf, jx_get_f(&a, i), si, jx_get_i(&a, i), (uint64_t)si, jx_get_u(&a, i), op);
     return r;
@@ -323,16 +365,6 @@ static inline int64_t jx_dot_i(jx_tensor a, jx_tensor b) {
     for (size_t i = 0; i < a.len; i++) s += jx_get_i(&a, i) * jx_get_i(&b, i);
     return s;
 }
-static inline jx_tensor jx_matmul(jx_tensor a, jx_tensor b) {
-    (void)a; (void)b;
-    jx_fail("matmul is not implemented yet in the v0.1 C11 backend");
-    return a;
-}
-static inline jx_tensor jx_transpose(jx_tensor a, int64_t x, int64_t y) {
-    (void)x; (void)y;
-    jx_fail("transpose is not implemented yet in the v0.1 C11 backend");
-    return a;
-}
 /* fix 15: reject negative capacities and capacities that do not fit in size_t (32-bit) */
 static inline jx_region jx_region_enter(const char *name, int64_t cap, const char *dev) {
     (void)name;
@@ -343,9 +375,28 @@ static inline jx_region jx_region_enter(const char *name, int64_t cap, const cha
 }
 static inline void jx_region_exit(jx_region *r) { free(r->base); r->base = NULL; r->cap = 0; r->used = 0; }
 
-/* fix 6: mode 0 = zeros, 1 = ones, 2 = empty/alloc (uninitialized) */
-static inline jx_tensor jx_region_alloc(jx_region *r, int64_t n, int32_t dt, int mode) {
-    size_t bytes = jx_bytes(n, dt);
+/* fix 6: mode 0 = zeros, 1 = ones, 2 = empty/alloc (uninitialized).
+   Rank >= 1: shape has 'rank' dimensions; the element count is their product, checked for
+   overflow. The real shape and rank are stored in the tensor. */
+static inline size_t jx_shape_count(const int64_t *shape, int32_t rank) {
+    if (rank < 0 || rank > JX_MAX_RANK) jx_fail("tensor rank out of range (max 8)");
+    size_t n = 1;
+    for (int32_t i = 0; i < rank; i++) {
+        if (shape[i] < 0) jx_fail("negative tensor dimension");
+        if (shape[i] != 0 && n > SIZE_MAX / (size_t)shape[i]) jx_fail("tensor size overflow");
+        n *= (size_t)shape[i];
+    }
+    return n;
+}
+static inline void jx_set_shape(jx_tensor *t, const int64_t *shape, int32_t rank) {
+    t->rank = rank;
+    for (int32_t i = 0; i < JX_MAX_RANK; i++) t->shape[i] = i < rank ? shape[i] : 0;
+}
+
+static inline jx_tensor jx_region_alloc_nd(jx_region *r, const int64_t *shape, int32_t rank, int32_t dt, int mode) {
+    size_t count = jx_shape_count(shape, rank);
+    if (count > (size_t)INT64_MAX) jx_fail("tensor size overflow");
+    size_t bytes = jx_bytes((int64_t)count, dt);
     size_t align = 16;
     size_t start = (r->used + (align - 1)) & ~(align - 1);
     if (start < r->used || start > r->cap || bytes > r->cap - start) {
@@ -356,10 +407,276 @@ static inline jx_tensor jx_region_alloc(jx_region *r, int64_t n, int32_t dt, int
     void *p = (void *)(r->base + start);
     r->used = start + bytes;
     if (mode == 0) memset(p, 0, bytes);
-    jx_tensor t = { p, (size_t)n, r->dev, dt };
-    if (mode == 1) { for (size_t i = 0; i < (size_t)n; i++) { if (jx_dtype_is_float(dt)) jx_put_f(&t, i, 1.0); else jx_put_i(&t, i, 1); } }
+    jx_tensor t;
+    memset(&t, 0, sizeof t);
+    t.data = p; t.len = count; t.dev = r->dev; t.dtype = dt;
+    jx_set_shape(&t, shape, rank);
+    if (mode == 1) { for (size_t i = 0; i < count; i++) { if (jx_dtype_is_float(dt)) jx_put_f(&t, i, 1.0); else jx_put_i(&t, i, 1); } }
     return t;
 }
-static inline jx_result jx_ok_usize(size_t v) { jx_result r = { true, v, { NULL, 0 } }; return r; }
-static inline jx_result jx_err_str(jx_str e) { jx_result r = { false, 0, e }; return r; }
-static inline size_t jx_try(jx_result r) { if (!r.is_ok) { exit(1); } return r.ok; }
+static inline jx_tensor jx_region_alloc(jx_region *r, int64_t n, int32_t dt, int mode) {
+    int64_t shape[1];
+    shape[0] = n;
+    return jx_region_alloc_nd(r, shape, 1, dt, mode);
+}
+
+/* region-backed string formatting: "{}" placeholders filled left to right.
+   The result is stored (NUL-terminated) inside the region, so it is freed with the region. */
+static inline size_t jx_fmt_arg_len(jx_fmt_arg a) {
+    char buf[64];
+    switch (a.kind) {
+        case 0: return (size_t)snprintf(buf, sizeof buf, "%lld", (long long)a.i);
+        case 1: return (size_t)snprintf(buf, sizeof buf, "%llu", (unsigned long long)a.u);
+        case 2: {
+            size_t n = (size_t)snprintf(buf, sizeof buf, "%.6g", a.f);
+            if (!strpbrk(buf, ".eEn")) n += 2;
+            return n;
+        }
+        case 3: return a.s.len;
+        case 4: return a.i ? 4 : 5;
+        default: return 0;
+    }
+}
+static inline jx_str jx_region_format(jx_region *r, jx_str fmt, const jx_fmt_arg *args, size_t nargs) {
+    size_t total = 0, used_args = 0;
+    for (size_t i = 0; i < fmt.len; i++) {
+        if (i + 1 < fmt.len && fmt.ptr[i] == '{' && fmt.ptr[i + 1] == '}') {
+            if (used_args >= nargs) jx_fail("format: more '{}' placeholders than arguments");
+            total += jx_fmt_arg_len(args[used_args++]);
+            i++;
+        } else {
+            total++;
+        }
+    }
+    if (r->base == NULL) jx_fail("allocation in a region that is not open");
+    if (r->used > r->cap || total + 1 > r->cap - r->used) {
+        fprintf(stderr, "jinx runtime: region out of capacity (need %zu bytes for format)\n", total + 1);
+        abort();
+    }
+    char *dst = r->base + r->used;
+    r->used += total + 1;
+    size_t w = 0, ai = 0;
+    for (size_t i = 0; i < fmt.len; i++) {
+        if (i + 1 < fmt.len && fmt.ptr[i] == '{' && fmt.ptr[i + 1] == '}') {
+            jx_fmt_arg a = args[ai++];
+            char buf[64];
+            int n = 0;
+            switch (a.kind) {
+                case 0: n = snprintf(buf, sizeof buf, "%lld", (long long)a.i); break;
+                case 1: n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)a.u); break;
+                case 2:
+                    n = snprintf(buf, sizeof buf, "%.6g", a.f);
+                    if (!strpbrk(buf, ".eEn")) { buf[n++] = '.'; buf[n++] = '0'; }
+                    break;
+                case 3:
+                    if (a.s.len) memcpy(dst + w, a.s.ptr, a.s.len);
+                    w += a.s.len;
+                    i++;
+                    continue;
+                case 4: n = snprintf(buf, sizeof buf, "%s", a.i ? "true" : "false"); break;
+                default: n = 0;
+            }
+            if (n > 0) memcpy(dst + w, buf, (size_t)n);
+            w += (size_t)(n > 0 ? n : 0);
+            i++;
+        } else {
+            dst[w++] = fmt.ptr[i];
+        }
+    }
+    dst[w] = '\0';
+    jx_str out = { dst, w };
+    return out;
+}
+
+/* ---- tensor ops: matmul, transpose, silu, softmax, causal_mask ---- */
+static inline void jx_copy_elem(jx_tensor *dst, size_t di, const jx_tensor *src, size_t si) {
+    if (jx_dtype_is_float(dst->dtype)) jx_put_f(dst, di, jx_get_f(src, si));
+    else if (jx_dtype_is_unsigned(src->dtype)) jx_put_u(dst, di, jx_get_u(src, si));
+    else jx_put_i(dst, di, jx_get_i(src, si));
+}
+static inline jx_tensor jx_new_shaped(const int64_t *shape, int32_t rank, int32_t dt, const char *dev) {
+    size_t n = jx_shape_count(shape, rank);
+    if (n > (size_t)INT64_MAX) jx_fail("tensor size overflow");
+    jx_tensor t = jx_tensor_new(n, dt, dev);
+    jx_set_shape(&t, shape, rank);
+    return t;
+}
+static inline jx_tensor jx_like(jx_tensor a) {
+    int64_t sh[JX_MAX_RANK];
+    int32_t r = jx_rank(a);
+    for (int32_t i = 0; i < r; i++) sh[i] = jx_dim(a, i);
+    return jx_new_shaped(sh, r, a.dtype, a.dev);
+}
+
+/* matmul: [..., M, K] @ [..., K, N] -> [..., M, N]; [..., M, K] @ [K] -> [..., M].
+   Batch dimensions are broadcast (numpy rules). */
+static inline jx_tensor jx_matmul(jx_tensor a, jx_tensor b) {
+    int32_t ra = jx_rank(a), rb = jx_rank(b);
+    if (ra < 2) jx_fail("matmul: left operand needs rank >= 2");
+    if (rb < 1) jx_fail("matmul: right operand needs rank >= 1");
+    if (a.dtype != b.dtype) jx_fail("matmul: dtype mismatch");
+    int64_t m = jx_dim(a, ra - 2), k = jx_dim(a, ra - 1);
+    int64_t kb = rb == 1 ? jx_dim(b, 0) : jx_dim(b, rb - 2);
+    int64_t n = rb == 1 ? 1 : jx_dim(b, rb - 1);
+    if (k != kb) { fprintf(stderr, "jinx runtime: matmul inner dimension mismatch (%lld vs %lld)\n", (long long)k, (long long)kb); abort(); }
+    int32_t bla = ra - 2, blb = rb == 1 ? 0 : rb - 2;
+    int32_t nb = bla > blb ? bla : blb;
+    int64_t bs[JX_MAX_RANK], ash[JX_MAX_RANK], bsh[JX_MAX_RANK];
+    for (int32_t i = 0; i < nb; i++) {
+        int32_t ia = bla - nb + i, ib = blb - nb + i;
+        int64_t da = ia >= 0 ? jx_dim(a, ia) : 1;
+        int64_t db = ib >= 0 ? jx_dim(b, ib) : 1;
+        if (da != db && da != 1 && db != 1) jx_fail("matmul: batch dimensions do not match");
+        bs[i] = da == 1 ? db : da;
+        ash[i] = da; bsh[i] = db;
+    }
+    int64_t osh[JX_MAX_RANK];
+    for (int32_t i = 0; i < nb; i++) osh[i] = bs[i];
+    osh[nb] = m;
+    int32_t orank = nb + 1;
+    if (rb > 1) { osh[nb + 1] = n; orank = nb + 2; }
+    jx_tensor o = jx_new_shaped(osh, orank, a.dtype, a.dev);
+    size_t batches = 1;
+    for (int32_t i = 0; i < nb; i++) batches *= (size_t)bs[i];
+    bool fl = jx_dtype_is_float(a.dtype);
+    bool uns = jx_dtype_is_unsigned(a.dtype);
+    for (size_t bi = 0; bi < batches; bi++) {
+        /* unravel batch index, map to a/b batch offsets with broadcasting */
+        size_t rem = bi, offa = 0, offb = 0;
+        size_t stride_a = (size_t)(m * k), stride_b = (size_t)(rb == 1 ? k : k * n);
+        size_t idx[JX_MAX_RANK];
+        for (int32_t i = nb - 1; i >= 0; i--) { idx[i] = bs[i] ? rem % (size_t)bs[i] : 0; if (bs[i]) rem /= (size_t)bs[i]; }
+        size_t sa = 1, sb = 1;
+        for (int32_t i = nb - 1; i >= 0; i--) {
+            size_t ia = ash[i] == 1 ? 0 : idx[i];
+            size_t ib = bsh[i] == 1 ? 0 : idx[i];
+            offa += ia * sa; offb += ib * sb;
+            sa *= (size_t)ash[i]; sb *= (size_t)bsh[i];
+        }
+        offa *= stride_a; offb *= stride_b;
+        for (int64_t i = 0; i < m; i++) {
+            for (int64_t j = 0; j < n; j++) {
+                size_t oi = (bi * (size_t)m + (size_t)i) * (size_t)n + (size_t)j;
+                if (fl) {
+                    double acc = 0.0;
+                    for (int64_t kk = 0; kk < k; kk++) {
+                        double x = jx_get_f(&a, offa + (size_t)(i * k + kk));
+                        double y = rb == 1 ? jx_get_f(&b, offb + (size_t)kk) : jx_get_f(&b, offb + (size_t)(kk * n + j));
+                        acc += x * y;
+                    }
+                    jx_put_f(&o, oi, acc);
+                } else if (uns) {
+                    uint64_t acc = 0;
+                    for (int64_t kk = 0; kk < k; kk++) {
+                        uint64_t x = jx_get_u(&a, offa + (size_t)(i * k + kk));
+                        uint64_t y = rb == 1 ? jx_get_u(&b, offb + (size_t)kk) : jx_get_u(&b, offb + (size_t)(kk * n + j));
+                        acc += x * y;
+                    }
+                    jx_put_u(&o, oi, acc);
+                } else {
+                    int64_t acc = 0;
+                    for (int64_t kk = 0; kk < k; kk++) {
+                        int64_t x = jx_get_i(&a, offa + (size_t)(i * k + kk));
+                        int64_t y = rb == 1 ? jx_get_i(&b, offb + (size_t)kk) : jx_get_i(&b, offb + (size_t)(kk * n + j));
+                        acc += x * y;
+                    }
+                    jx_put_i(&o, oi, acc);
+                }
+            }
+        }
+    }
+    return o;
+}
+
+/* transpose: swap two axes (negative axes count from the end) */
+static inline jx_tensor jx_transpose(jx_tensor a, int64_t x, int64_t y) {
+    int32_t r = jx_rank(a);
+    int64_t ax = x < 0 ? x + r : x, ay = y < 0 ? y + r : y;
+    if (ax < 0 || ay < 0 || ax >= r || ay >= r) jx_fail("transpose axis out of range");
+    int64_t sh[JX_MAX_RANK], osh[JX_MAX_RANK];
+    for (int32_t i = 0; i < r; i++) sh[i] = jx_dim(a, i);
+    for (int32_t i = 0; i < r; i++) osh[i] = sh[i];
+    osh[ax] = sh[ay]; osh[ay] = sh[ax];
+    jx_tensor o = jx_new_shaped(osh, r, a.dtype, a.dev);
+    size_t istr[JX_MAX_RANK], ostr[JX_MAX_RANK];
+    size_t st = 1;
+    for (int32_t i = r - 1; i >= 0; i--) { istr[i] = st; st *= (size_t)sh[i]; }
+    st = 1;
+    for (int32_t i = r - 1; i >= 0; i--) { ostr[i] = st; st *= (size_t)osh[i]; }
+    for (size_t oi = 0; oi < o.len; oi++) {
+        size_t rem = oi, src = 0;
+        for (int32_t i = 0; i < r; i++) {
+            size_t c = ostr[i] ? rem / ostr[i] : 0;
+            if (ostr[i]) rem %= ostr[i];
+            /* coordinate c belongs to output axis i, which is input axis perm(i) */
+            int32_t in_axis = i;
+            if (i == ax) in_axis = (int32_t)ay; else if (i == ay) in_axis = (int32_t)ax;
+            src += c * istr[in_axis];
+        }
+        jx_copy_elem(&o, oi, &a, src);
+    }
+    return o;
+}
+
+static inline jx_tensor jx_silu(jx_tensor a) {
+    if (!jx_dtype_is_float(a.dtype)) jx_fail("silu requires a floating-point tensor");
+    jx_tensor o = jx_like(a);
+    for (size_t i = 0; i < a.len; i++) {
+        double x = jx_get_f(&a, i);
+        jx_put_f(&o, i, x / (1.0 + exp(-x)));
+    }
+    return o;
+}
+
+/* softmax along one axis (negative allowed), numerically stable (subtract max) */
+static inline jx_tensor jx_softmax(jx_tensor a, int64_t axis) {
+    if (!jx_dtype_is_float(a.dtype)) jx_fail("softmax requires a floating-point tensor");
+    int32_t r = jx_rank(a);
+    int64_t ax = axis < 0 ? axis + r : axis;
+    if (ax < 0 || ax >= r) jx_fail("softmax axis out of range");
+    jx_tensor o = jx_like(a);
+    size_t inner = 1;
+    for (int32_t i = (int32_t)ax + 1; i < r; i++) inner *= (size_t)jx_dim(a, i);
+    size_t len = (size_t)jx_dim(a, (int32_t)ax);
+    if (len == 0) return o;
+    size_t outer = a.len / (len * inner);
+    for (size_t ou = 0; ou < outer; ou++) {
+        for (size_t in = 0; in < inner; in++) {
+            size_t base = ou * len * inner + in;
+            double mx = jx_get_f(&a, base);
+            for (size_t j = 1; j < len; j++) { double v = jx_get_f(&a, base + j * inner); if (v > mx) mx = v; }
+            double sum = 0.0;
+            for (size_t j = 0; j < len; j++) {
+                double e = exp(jx_get_f(&a, base + j * inner) - mx);
+                jx_put_f(&o, base + j * inner, e);
+                sum += e;
+            }
+            for (size_t j = 0; j < len; j++) jx_put_f(&o, base + j * inner, jx_get_f(&o, base + j * inner) / sum);
+        }
+    }
+    return o;
+}
+
+/* causal mask: for [..., S, S], positions with column > row become -INFINITY */
+static inline jx_tensor jx_causal_mask(jx_tensor a) {
+    if (!jx_dtype_is_float(a.dtype)) jx_fail("causal_mask requires a floating-point tensor");
+    int32_t r = jx_rank(a);
+    if (r < 2) jx_fail("causal_mask requires rank >= 2");
+    int64_t s1 = jx_dim(a, r - 2), s2 = jx_dim(a, r - 1);
+    if (s1 != s2) jx_fail("causal_mask requires square last two dimensions");
+    jx_tensor o = jx_like(a);
+    size_t ss = (size_t)(s1 * s2);
+    size_t blocks = ss ? a.len / ss : 0;
+    for (size_t b = 0; b < blocks; b++) {
+        for (int64_t i = 0; i < s1; i++) {
+            for (int64_t j = 0; j < s2; j++) {
+                size_t idx = b * ss + (size_t)(i * s2 + j);
+                if (j > i) jx_put_f(&o, idx, -(double)INFINITY);
+                else jx_copy_elem(&o, idx, &a, idx);
+            }
+        }
+    }
+    return o;
+}
+
+static inline void jx_try_fail(bool is_ok) { if (!is_ok) { exit(1); } }

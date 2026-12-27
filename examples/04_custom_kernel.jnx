@@ -12,16 +12,21 @@ kernel fn rms_norm<Rows, Cols>(
     eps: f32,
 ) {
     let row = block_id().x
-    if row >= Rows { return }
+    // Geen vroege 'return' vóór een barrier(): threads met row >= Rows zouden de
+    // barrier() nooit bereiken (deadlock). In plaats daarvan blijft elke thread
+    // deelnemen en worden alleen de globale loads/stores bewaakt met 'if row < Rows'.
+    let active = row < Rows
 
     // Gedeeld blokgeheugen: elke thread schrijft zijn partiële kwadratensom.
     shared partial: tensor<f32>[256]
     let tid = thread_id().x
 
     let mut sum_sq: f32 = 0.0
-    for col in thread_stride(0..Cols) {
-        let val = x[row, col] as f32
-        sum_sq += val * val
+    if active {
+        for col in thread_stride(0..Cols) {
+            let val = x[row, col] as f32
+            sum_sq += val * val
+        }
     }
     partial[tid] = sum_sq
     barrier() // alle threads hebben hun deel geschreven
@@ -30,8 +35,10 @@ kernel fn rms_norm<Rows, Cols>(
     let inv_rms = rsqrt(mean_sq + eps)
     barrier() // iedereen heeft gelezen voordat partial eventueel hergebruikt wordt
 
-    for col in thread_stride(0..Cols) {
-        let normed = (x[row, col] as f32) * inv_rms
-        out[row, col] = (normed * (weight[col] as f32)) as f16
+    if active {
+        for col in thread_stride(0..Cols) {
+            let normed = (x[row, col] as f32) * inv_rms
+            out[row, col] = (normed * (weight[col] as f32)) as f16
+        }
     }
 }

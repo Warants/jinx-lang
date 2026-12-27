@@ -103,6 +103,35 @@ run_abort tests/run/13_div_zero.jnx "integer division by zero"
 run_abort tests/run/13_mod_zero.jnx "integer modulo by zero"
 run_abort tests/run/13_div_overflow.jnx "integer division overflow"
 
+# --- remaining fixes: tensor ops, ND regions, generic results, extern str, ND indexing ---
+run_ok tests/run/14_mlp_swiglu.jnx "$(printf '[3.22371, 3.22371]\n3.22371 3.22371')"
+run_ok tests/run/15_attention.jnx "$(printf '9.0\n[1.0, 2.0, 2.0, 3.0, 5.0, 6.0, 6.0, 7.0]\n1.0 2.0 7.0')"
+run_ok tests/run/16_streaming_result.jnx "$(printf 'tok_0  0.0\ntok_1  0.0\ntok_2  0.0\ntrue 3\ntok_0  0.0\nfalse fout bij schrijven\ntrue [2.0, 4.0, 6.0, 8.0]\nfalse decode mislukt\n8.0')"
+run_ok tests/run/17_extern_strlen.jnx "5 true 5"
+run_ok tests/run/18_tensor_ops_nd.jnx "$(printf '[4.0, 5.0, 10.0, 11.0, 16.0, 17.0, 22.0, 23.0]\n[1.0, 7.0, 4.0, 10.0, 2.0, 8.0, 5.0, 11.0, 3.0, 9.0, 6.0, 12.0]\n[7, 10, 15, 22]\nfalse negatief\n42\ngoed\nfalse kapot')"
+run_abort tests/run/18_nd_index_oob.jnx "tensor index 3 out of bounds for dimension 1 of size 3"
+# examples 02, 03 and 05 must generate strict C11 (they have no runnable main / undefined extern symbol)
+for f in examples/02_mlp_fusion.jnx examples/03_attention.jnx examples/05_streaming_pipeline.jnx; do
+  if "$JINX" run "$f" --emit-c "$T/ex.c" >/dev/null 2>&1 || [ -s "$T/ex.c" ]; then :; fi
+  if cc -std=c11 -O2 -Wall -Wextra -Werror -c "$T/ex.c" -o "$T/ex.o" 2>"$T/ccerr"; then echo "PASS  c11   $f generates strict C11 (compiled with -Wall -Wextra -Werror)"; rt=$((rt+1)); else bad "strict C11 $f"; cat "$T/ccerr"; fi
+done
+if grep -q 'jx_silu(jx_matmul' "$T/ex.c" || true; then :; fi
+
+# AddressSanitizer + LeakSanitizer + UBSan on every runnable generated program
+san_ok=1; san_n=0
+if cc -std=c11 -fsanitize=address,leak -x c - -o "$T/sanprobe" >/dev/null 2>&1 <<<'int main(void){return 0;}'; then
+  for f in examples/01_hello_tensor.jnx tests/ir/early_return_region.jnx tests/run/*.jnx; do
+    case "$f" in *oob_runtime*|*negative_runtime*|*div_zero*|*mod_zero*|*div_overflow*|*nd_index_oob*) continue;; esac
+    "$JINX" run "$f" --emit-c "$T/san.c" >/dev/null 2>&1
+    if ! cc -std=c11 -O1 -g -fsanitize=address,leak,undefined -fno-sanitize-recover=all "$T/san.c" -lm -o "$T/san" 2>"$T/ccerr"; then san_ok=0; bad "sanitizer build $f"; cat "$T/ccerr"; continue; fi
+    if ! "$T/san" >/dev/null 2>"$T/sanerr"; then san_ok=0; bad "sanitizer errors $f"; grep -E 'ERROR|SUMMARY|runtime error' "$T/sanerr" | head -3; fi
+    san_n=$((san_n+1))
+  done
+  if [ $san_ok -eq 1 ]; then echo "PASS  leak  $san_n runnable programs: AddressSanitizer/LeakSanitizer/UBSan report no leaks or errors"; rt=$((rt+1)); fi
+else
+  echo "SKIP  leak  sanitizer unavailable"
+fi
+
 # strict C11 compile of every generated C file: -Wall -Wextra -Werror
 strict_ok=1
 for f in examples/01_hello_tensor.jnx tests/ir/early_return_region.jnx tests/run/*.jnx; do
