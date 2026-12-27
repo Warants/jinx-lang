@@ -1,0 +1,13 @@
+module t07
+fn main() {
+    let i: tensor<i32>[3] = [1, 2, 3]
+    let l: tensor<i64>[2] = [5000000000, -7]
+    let d: tensor<f64>[3] = [0.1, 0.2, 0.1234567890123]
+    print(i)
+    print(l)
+    print(d)
+    print(d[0] + d[1])
+    print(i + i, i * 3)
+    let f: tensor<f32>[2] = [1.5, 2.5]
+    print(f)
+}

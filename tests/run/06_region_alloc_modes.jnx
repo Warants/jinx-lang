@@ -1,0 +1,17 @@
+module t06
+fn main() {
+    region s(4.KB, @cpu) {
+        print(s.ones<f32>[4])
+        print(s.zeros<f32>[3])
+        print(s.ones<i32>[3])
+        print(s.ones<f64>[2])
+        let mut e = s.empty<f32>[2]
+        e[0] = 5.0
+        e[1] = 6.0
+        print(e)
+        let mut al = s.alloc<i64>[2]
+        al[0] = 11
+        al[1] = 12
+        print(al)
+    }
+}
