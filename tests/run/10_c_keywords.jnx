@@ -1,0 +1,18 @@
+module t10
+struct Default {
+    int: i64,
+    double: f64,
+}
+fn register(static: i64, auto: i64) -> i64 {
+    let volatile = static + auto
+    return volatile
+}
+fn main() {
+    let int = 5
+    let double = 2.5
+    let float = 1
+    let char = 2
+    let unsigned = 3
+    let d = Default { int: 1, double: 2.0 }
+    print(int, double, float, char, unsigned, d.int, d.double, register(2, 3))
+}

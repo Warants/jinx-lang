@@ -1,0 +1,16 @@
+module t11
+fn f(c: bool) -> i64 {
+    region r(1.KB, @cpu) {
+        let jx_try_1 = 10
+        let jx_ord_1 = 20
+        if c { return jx_try_1 + jx_ord_1 }
+    }
+    return 0
+}
+fn main() {
+    let jx_ret_1 = 1
+    let jx_lit_0 = 2
+    let jx_lit_1 = 3
+    let __jx_t_ret_1 = 4
+    print(f(true), jx_ret_1, jx_lit_0, jx_lit_1, __jx_t_ret_1)
+}

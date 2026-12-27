@@ -1,0 +1,32 @@
+module t09
+fn main() {
+    let x = 1
+    {
+        let x = 2
+        {
+            let x = 3
+            print(x)
+        }
+        print(x)
+    }
+    print(x)
+    let mut s = 0
+    for i in 0..3 {
+        let x = i * 10
+        s += x
+    }
+    if x == 1 {
+        let x = 100
+        print(x)
+    } else {
+        let x = 200
+        print(x)
+    }
+    print(x, s)
+    let t: tensor<f32>[2] = [1.0, 1.0]
+    {
+        let t: tensor<f32>[2] = [5.0, 5.0]
+        print(t)
+    }
+    print(t)
+}
