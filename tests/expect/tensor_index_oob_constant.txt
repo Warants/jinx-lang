@@ -1,0 +1,5 @@
+index 10 out of bounds for tensor of length 4
+index 4 out of bounds for tensor of length 4
+index -1 out of bounds for tensor of length 4
+index 4 out of bounds for tensor of length 4
+index 2 out of bounds for tensor of length 2

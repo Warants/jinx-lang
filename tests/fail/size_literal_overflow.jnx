@@ -1,0 +1,10 @@
+module size_literal_overflow
+
+fn main() {
+    region big(17179869185.GB, @cpu) {
+        print("never")
+    }
+    region huge(9007199254740991.TB, @cpu) {
+        print("never")
+    }
+}
