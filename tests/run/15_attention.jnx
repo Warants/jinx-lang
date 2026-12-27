@@ -1,0 +1,34 @@
+// End-to-end version of examples/03_attention.jnx: batched causal attention
+// softmax(causal_mask((q @ k.transpose(-2, -1)) * scale)) @ v, plus a rank-4 KV cache in a region.
+module attention
+
+fn causal_attention(q: tensor<f32>[1, 2, 2, 2], k: tensor<f32>[1, 2, 2, 2], v: tensor<f32>[1, 2, 2, 2]) -> tensor<f32>[1, 2, 2, 2] {
+    let scale: f32 = 1.0 / sqrt(2.0)
+    let scores = (q @ k.transpose(-2, -1)) * scale
+    let probs = softmax(causal_mask(scores), axis: -1)
+    return probs @ v
+}
+
+fn main() {
+    region session(1.MB, @cpu) {
+        let mut cache_k = session.zeros<f32>[1, 4, 2, 2]
+        cache_k[0, 3, 1, 1] = 9.0
+        print(cache_k[0, 3, 1, 1])
+        let q = session.ones<f32>[1, 2, 2, 2]
+        let k = session.ones<f32>[1, 2, 2, 2]
+        let mut v = session.zeros<f32>[1, 2, 2, 2]
+        // head 0: v rows [1, 2] and [3, 4]; head 1: v rows [5, 6] and [7, 8]
+        v[0, 0, 0, 0] = 1.0
+        v[0, 0, 0, 1] = 2.0
+        v[0, 0, 1, 0] = 3.0
+        v[0, 0, 1, 1] = 4.0
+        v[0, 1, 0, 0] = 5.0
+        v[0, 1, 0, 1] = 6.0
+        v[0, 1, 1, 0] = 7.0
+        v[0, 1, 1, 1] = 8.0
+        let out = causal_attention(q, k, v)
+        print(out)
+        // row 0 is causal-masked to itself: equals v row 0; row 1 averages both rows
+        print(out[0, 0, 0, 0], out[0, 0, 1, 0], out[0, 1, 1, 1])
+    }
+}

@@ -1,0 +1,12 @@
+module where_violated_struct_literal
+
+struct P<A, B> where A == B {
+    x: tensor<f32>[A],
+    y: tensor<f32>[B],
+}
+
+fn main() {
+    let p = P<2, 3> { x: [1.0, 2.0], y: [1.0, 2.0, 3.0] }
+    let q = P<2, 2> { x: [1.0, 2.0], y: [3.0, 4.0] }
+    print(q.x)
+}

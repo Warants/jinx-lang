@@ -1,0 +1,36 @@
+// End-to-end version of examples/02_mlp_fusion.jnx: @fused SwiGLU = (silu(x @ w_gate) * (x @ w_up)) @ w_down
+module mlp_swiglu
+
+struct SwiGluWeights {
+    w_gate: tensor<f32>[2, 2],
+    w_up:   tensor<f32>[2, 2],
+    w_down: tensor<f32>[2, 2],
+}
+
+@fused
+fn swiglu(x: tensor<f32>[1, 2], w: SwiGluWeights) -> tensor<f32>[1, 2] {
+    let gate = silu(x @ w.w_gate)
+    let up   = x @ w.w_up
+    return (gate * up) @ w.w_down
+}
+
+fn main() {
+    region mem(1.MB, @cpu) {
+        let mut x = mem.zeros<f32>[1, 2]
+        x[0, 0] = 1.0
+        x[0, 1] = 2.0
+        let mut g = mem.zeros<f32>[2, 2]
+        g[0, 0] = 1.0
+        g[1, 1] = 1.0
+        let mut u = mem.zeros<f32>[2, 2]
+        u[0, 0] = 2.0
+        u[1, 1] = 0.5
+        let d = mem.ones<f32>[2, 2]
+        let w = SwiGluWeights { w_gate: g, w_up: u, w_down: d }
+        let y = swiglu(x, w)
+        print(y)
+        // gate = [1, 2], silu = [0.731059, 1.761594]; up = [2, 1]; product = [1.462117, 1.761594]
+        // down = ones => both outputs = 3.223711
+        print(y[0, 0], y[0, 1])
+    }
+}
