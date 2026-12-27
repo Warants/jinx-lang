@@ -56,7 +56,7 @@ region_check examples/05_streaming_pipeline.jnx
 region_check tests/ir/early_return_region.jnx
 # generated C: jx_region_exit must appear before the early return
 c_out=$("$JINX" run tests/ir/early_return_region.jnx --emit-c /tmp/jinx-early-return-$$.c 2>/dev/null); rc=$?
-if [ $rc -eq 0 ] && awk '/^size_t jx_nested/,/^}/' /tmp/jinx-early-return-$$.c | awk '
+if [ $rc -eq 0 ] && awk '/^size_t jxu_nested/,/^}/' /tmp/jinx-early-return-$$.c | awk '
   /jx_region_exit/ { ex++ }
   /return/ { rets++; if (rets <= 2 && ex < (rets == 1 ? 2 : 1)) bad = 1; ex = 0 }
   END { exit bad }'; then
@@ -67,9 +67,80 @@ fi
 if [ "$c_out" = "n = 1" ]; then echo "PASS  run   tests/ir/early_return_region.jnx (early return value preserved)"; reg=$((reg+1)); else bad "run tests/ir/early_return_region.jnx: '$c_out'"; fi
 rm -f /tmp/jinx-early-return-$$.c
 
+
+# --- audit block 3: IR / C runtime fixes (end-to-end) ---
+rt=0
+T=$(mktemp -d)
+# run_ok <file> <expected stdout>
+run_ok() {
+  local out rc
+  out=$("$JINX" run "$1" --emit-c "$T/$(basename "$1").c" 2>"$T/err"); rc=$?
+  if [ $rc -eq 0 ] && [ "$out" = "$2" ]; then echo "PASS  run   $1"; rt=$((rt+1)); else bad "run $1 (exit $rc)"; echo "$out"; cat "$T/err"; fi
+}
+# run_abort <file> <expected stderr substring>  (program must abort with non-zero exit)
+run_abort() {
+  local out rc
+  out=$("$JINX" run "$1" 2>&1 >/dev/null); rc=$?
+  if [ $rc -ne 0 ] && grep -qF -- "$2" <<<"$out"; then echo "PASS  abort $1 ($2)"; rt=$((rt+1)); else bad "abort $1 (exit $rc)"; echo "$out"; fi
+}
+run_ok tests/run/01_tensor_index.jnx "$(printf '1.5 2.0 30.0 4.0\n7 9')"
+run_abort tests/run/01_tensor_index_oob_runtime.jnx "tensor index 4 out of bounds for length 4"
+run_abort tests/run/01_tensor_index_negative_runtime.jnx "tensor index -1 out of bounds for length 4"
+run_ok tests/run/02_struct.jnx "$(printf '3 0.25 pt 9 [2.0, 4.0, 6.0] 4.0\n12')"
+if grep -qF 'typedef struct { int32_t jxu_x; double jxu_y; jx_str jxu_label; jx_s_Inner jxu_inner; jx_tensor /* f32 */ jxu_data; } jx_s_Point;' "$T/02_struct.jnx.c"; then echo "PASS  c     02_struct: real C struct with typed fields"; rt=$((rt+1)); else bad "struct definition missing/incorrect"; fi
+run_ok tests/run/03_extern_llabs.jnx "42 7"
+if grep -q '^extern long long llabs(long long);' "$T/03_extern_llabs.jnx.c" && grep -q 'llabs(' "$T/03_extern_llabs.jnx.c" && ! grep -q 'jx_llabs\|jxu_llabs' "$T/03_extern_llabs.jnx.c"; then echo "PASS  c     03_extern_llabs: real symbol name + prototype"; rt=$((rt+1)); else bad "extern C prototype/name"; fi
+run_ok tests/run/06_region_alloc_modes.jnx "$(printf '[1.0, 1.0, 1.0, 1.0]\n[0.0, 0.0, 0.0]\n[1, 1, 1]\n[1.0, 1.0]\n[5.0, 6.0]\n[11, 12]')"
+run_ok tests/run/07_typed_tensors.jnx "$(printf '[1, 2, 3]\n[5000000000, -7]\n[0.1, 0.2, 0.1234567890123]\n0.3\n[2, 4, 6] [3, 6, 9]\n[1.5, 2.5]')"
+run_ok tests/run/08_tensor_compare.jnx "$(printf '[true, false, true, false]\n[false, true, false, true]\n[false, true, false, false]\n[true, true, true, false]\n[false, false, false, true]\n[true, false, true, true]\n[true, false, true] [true, false, false]')"
+if [ "$(grep -o "jx_ewise(jxu_" "$T/08_tensor_compare.jnx.c" | wc -l)" -eq 8 ] && ! grep 'jx_ewise(jxu_' "$T/08_tensor_compare.jnx.c" | grep -Eq ', [0-4]);' ; then echo "PASS  c     08_tensor_compare: comparisons emitted as comparison ops (never +)"; rt=$((rt+1)); else bad "tensor comparison emitted as arithmetic"; fi
+run_ok tests/run/09_nested_shadowing.jnx "$(printf '3\n2\n1\n100\n1 30\n[5.0, 5.0]\n[1.0, 1.0]')"
+run_ok tests/run/10_c_keywords.jnx "5 2.5 1 2 3 1 2.0 5"
+run_ok tests/run/11_temp_name_collision.jnx "30 1 2 3 4"
+run_ok tests/run/12_region_param_collision.jnx "$(printf '[0, 0]\n[1.0, 1.0]\n3')"
+run_ok tests/run/13_div_ok.jnx $'-3 -1 3 1\n14'
+run_abort tests/run/13_div_zero.jnx "integer division by zero"
+run_abort tests/run/13_mod_zero.jnx "integer modulo by zero"
+run_abort tests/run/13_div_overflow.jnx "integer division overflow"
+
+# strict C11 compile of every generated C file: -Wall -Wextra -Werror
+strict_ok=1
+for f in examples/01_hello_tensor.jnx tests/ir/early_return_region.jnx tests/run/*.jnx; do
+  "$JINX" run "$f" --emit-c "$T/strict.c" >/dev/null 2>&1 || continue   # abort tests still emit C
+  if ! cc -std=c11 -O2 -Wall -Wextra -Werror "$T/strict.c" -lm -o "$T/strict" 2>"$T/ccerr"; then strict_ok=0; bad "cc -std=c11 -Wall -Wextra -Werror $f"; cat "$T/ccerr"; fi
+done
+if [ $strict_ok -eq 1 ]; then echo "PASS  c11   all generated C compiles with -std=c11 -Wall -Wextra -Werror"; rt=$((rt+1)); fi
+if grep -q '__attribute__' src/runtime.c; then bad "runtime.c contains GCC-specific __attribute__"; else echo "PASS  c11   src/runtime.c has no GCC/Clang-specific attributes (MSVC portable)"; rt=$((rt+1)); fi
+
+# heap-tensor leak check: 1,000,000 iterations allocating temporaries + returned heap tensors
+run_ok tests/run/04_heap_leak_loop.jnx "$(printf '3e+06 [6.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]')"
+"$JINX" run tests/run/04_heap_leak_loop.jnx --emit-c "$T/leak.c" >/dev/null 2>&1
+if cc -std=c11 -O1 -g -fsanitize=address,leak "$T/leak.c" -lm -o "$T/leak" 2>/dev/null; then
+  if "$T/leak" >/dev/null 2>"$T/asan"; then echo "PASS  leak  tests/run/04_heap_leak_loop.jnx: AddressSanitizer/LeakSanitizer reports no leaks or errors"; rt=$((rt+1)); else bad "sanitizer errors in leak loop"; cat "$T/asan"; fi
+else
+  echo "SKIP  leak  sanitizer unavailable"
+fi
+cc -std=c11 -O2 "$T/leak.c" -lm -o "$T/leak_plain"
+peak=$(python3 - "$T/leak_plain" <<'PY'
+import subprocess, sys, time
+p = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL)
+peak = 0
+while p.poll() is None:
+    try:
+        for l in open(f"/proc/{p.pid}/status"):
+            if l.startswith("VmRSS"): peak = max(peak, int(l.split()[1]))
+    except Exception:
+        pass
+    time.sleep(0.005)
+print(peak if p.returncode == 0 else -1)
+PY
+)
+if [ "$peak" -gt 0 ] && [ "$peak" -lt 20000 ]; then echo "PASS  leak  heap-tensor loop (1M iterations): peak RSS ${peak} kB stays flat (< 20000 kB)"; rt=$((rt+1)); else bad "heap-tensor loop RSS not flat (peak ${peak} kB)"; fi
+rm -rf "$T"
+
 out=$("$JINX" run examples/01_hello_tensor.jnx 2>&1); rc=$?
 expected=$(printf 'score = 300.0\nc = [11.0, 22.0, 33.0, 44.0]')
 if [ $rc -eq 0 ] && [ "$out" = "$expected" ]; then echo "PASS  run   examples/01_hello_tensor.jnx (exact output)"; run=$((run+1)); else bad "run examples/01_hello_tensor.jnx (exit $rc)"; echo "$out"; fi
 
-echo "---- positive(check): $pos, ir: $irt, negative: $neg, runtime: $run, region: $reg, failed: $failed"
+echo "---- positive(check): $pos, ir: $irt, negative: $neg, runtime: $run, region: $reg, runtime-fixes: $rt, failed: $failed"
 [ $failed -eq 0 ]
