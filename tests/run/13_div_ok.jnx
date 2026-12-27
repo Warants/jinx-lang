@@ -1,0 +1,8 @@
+module t13d
+fn main() {
+    let a: i64 = -7
+    print(a / 2, a % 2, 7 / 2, 7 % 2)
+    let mut b: i64 = 100
+    b /= 7
+    print(b)
+}

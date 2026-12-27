@@ -1,0 +1,15 @@
+module t12
+fn f(s: i64, buf: i64) -> i64 {
+    region s(1.KB, @cpu) {
+        let buf = s.ones<f32>[2]
+        region buf(1.KB, @cpu) {
+            let s = buf.zeros<i32>[2]
+            print(s)
+        }
+        print(buf)
+    }
+    return s + buf
+}
+fn main() {
+    print(f(1, 2))
+}

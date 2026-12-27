@@ -1,0 +1,6 @@
+module t13
+fn main() {
+    let a: i64 = 10
+    let z: i64 = 0
+    print(a / z)
+}
