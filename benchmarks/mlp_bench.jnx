@@ -1,0 +1,52 @@
+// mlp_bench.jnx — MLP-inferentiestap met residuele terugkoppeling, ITERS keer, f64:
+//     h = silu(x @ w1)      [128,256] @ [256,128] -> [128,128]
+//     y = h @ w2           [128,128] @ [128,256] -> [128,256]
+//     x = x + 0.125 * y
+// Deterministische invoer. Print [x[0,0], som(x), gewogen som(x)] met 15 significante cijfers
+// (via een f64-tensor, want scalaire floats worden met %.6g geprint).
+dim B = 128
+dim D = 256
+dim H = 128
+dim ITERS = 10
+
+fn main() {
+    region mem(64.MB, @cpu) {
+        let mut x = mem.zeros<f64>[B, D]
+        let mut w1 = mem.zeros<f64>[D, H]
+        let mut w2 = mem.zeros<f64>[H, D]
+        for i in 0..B {
+            for j in 0..D {
+                x[i, j] = ((i * 7 + j * 3) % 17) as f64 / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i, j] = ((i * 3 + j * 2) % 11) as f64 / 64.0 - 0.078125
+            }
+        }
+        for it in 0..ITERS {
+            let h = silu(x @ w1)
+            let y = h @ w2
+            x = x + y * 0.125
+        }
+        let mut s: f64 = 0.0
+        let mut wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i, j]
+                s = s + v
+                wsum = wsum + v * ((i * D + j + 1) as f64)
+            }
+        }
+        let mut cs = mem.zeros<f64>[3]
+        cs[0] = x[0, 0]
+        cs[1] = s
+        cs[2] = wsum
+        print("checksum", cs)
+    }
+}
