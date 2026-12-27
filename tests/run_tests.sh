@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.."
 JINX=${JINX:-./target/release/jinx}
 [ -x "$JINX" ] || cargo build --release --quiet || exit 2
 pos=0; neg=0; irt=0; run=0; reg=0; failed=0
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
 bad() { echo "FAIL  $*"; failed=$((failed+1)); }
 
 for f in examples/*.jnx; do
@@ -23,12 +25,14 @@ if "$JINX" ir examples/02_mlp_fusion.jnx 2>/dev/null | grep -q 'FusedKernel swig
 
 for f in tests/fail/*.jnx; do
   name=$(basename "$f" .jnx)
-  err=$("$JINX" check "$f" 2>&1 >/dev/null); rc=$?
+  "$JINX" check "$f" >/dev/null 2>"$T/checkerr"; rc=$?
+  err=$(tr -d '\r' < "$T/checkerr")
   ok=1
   [ $rc -eq 1 ] || { ok=0; echo "      exit code $rc, expected 1"; }
   exp=tests/expect/$name.txt
   if [ -f "$exp" ]; then
-    while IFS= read -r line; do
+    while IFS= read -r line || [ -n "$line" ]; do
+      line=${line%$'\r'}
       [ -z "$line" ] && continue
       grep -qF -- "$line" <<<"$err" || { ok=0; echo "      missing expected error: $line"; }
     done < "$exp"
@@ -55,7 +59,7 @@ command -v python3 >/dev/null || bad "python3 required for region IR checks"
 region_check examples/05_streaming_pipeline.jnx
 region_check tests/ir/early_return_region.jnx
 # generated C: jx_region_exit must appear before the early return
-c_out=$("$JINX" run tests/ir/early_return_region.jnx --emit-c /tmp/jinx-early-return-$$.c 2>/dev/null); rc=$?
+c_out=$("$JINX" run tests/ir/early_return_region.jnx --emit-c "$T/early-return.c" 2>/dev/null | tr -d '\r'); rc=$?
 if [ $rc -eq 0 ] && awk '/^size_t jxu_nested/,/^}/' /tmp/jinx-early-return-$$.c | awk '
   /jx_region_exit/ { ex++ }
   /return/ { rets++; if (rets <= 2 && ex < (rets == 1 ? 2 : 1)) bad = 1; ex = 0 }
@@ -70,7 +74,6 @@ rm -f /tmp/jinx-early-return-$$.c
 
 # --- audit block 3: IR / C runtime fixes (end-to-end) ---
 rt=0
-T=$(mktemp -d)
 
 # C compiler used for the direct C checks below (jinx run picks its own compiler the same way).
 # $CC if set, otherwise cc / clang / gcc, or cl (MSVC) on Windows. MSVC gets MSVC-style flags.
@@ -94,13 +97,14 @@ cbuild() {
 # run_ok <file> <expected stdout>
 run_ok() {
   local out rc
-  out=$("$JINX" run "$1" --emit-c "$T/$(basename "$1").c" 2>"$T/err"); rc=$?
+  out=$("$JINX" run "$1" --emit-c "$T/$(basename "$1").c" 2>"$T/err" | tr -d '\r'); rc=$?
   if [ $rc -eq 0 ] && [ "$out" = "$2" ]; then echo "PASS  run   $1"; rt=$((rt+1)); else bad "run $1 (exit $rc)"; echo "$out"; cat "$T/err"; fi
 }
 # run_abort <file> <expected stderr substring>  (program must abort with non-zero exit)
 run_abort() {
   local out rc
-  out=$("$JINX" run "$1" 2>&1 >/dev/null); rc=$?
+  "$JINX" run "$1" >"$T/abortout" 2>"$T/aborterr"; rc=$?
+  out=$(tr -d '\r' < "$T/aborterr")
   if [ $rc -ne 0 ] && grep -qF -- "$2" <<<"$out"; then echo "PASS  abort $1 ($2)"; rt=$((rt+1)); else bad "abort $1 (exit $rc)"; echo "$out"; fi
 }
 run_ok tests/run/01_tensor_index.jnx "$(printf '1.5 2.0 30.0 4.0\n7 9')"
@@ -203,7 +207,7 @@ PY
 if [ "$peak" -eq 0 ]; then echo "SKIP  leak  heap-tensor loop RSS measurement unavailable on this platform"; elif [ "$peak" -gt 0 ] && [ "$peak" -lt 20000 ]; then echo "PASS  leak  heap-tensor loop (1M iterations): peak RSS ${peak} kB stays flat (< 20000 kB)"; rt=$((rt+1)); else bad "heap-tensor loop RSS not flat (peak ${peak} kB)"; fi
 rm -rf "$T"
 
-out=$("$JINX" run examples/01_hello_tensor.jnx 2>&1); rc=$?
+out=$("$JINX" run examples/01_hello_tensor.jnx 2>&1 | tr -d '\r'); rc=$?
 expected=$(printf 'score = 300.0\nc = [11.0, 22.0, 33.0, 44.0]')
 if [ $rc -eq 0 ] && [ "$out" = "$expected" ]; then echo "PASS  run   examples/01_hello_tensor.jnx (exact output)"; run=$((run+1)); else bad "run examples/01_hello_tensor.jnx (exit $rc)"; echo "$out"; fi
 

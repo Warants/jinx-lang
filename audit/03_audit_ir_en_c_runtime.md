@@ -926,7 +926,7 @@ impl CGen {
             self.out.push_str("    jx_heap_sweep(NULL, 0);\n    jx_heap_pop();\n");
             self.out.push_str("}\n");
         }
-        if m.funcs.iter().any(|f| f.name == "main") { self.out.push_str("\nint main(void) {\n    jxu_main();\n    return 0;\n}\n"); }
+        if m.funcs.iter().any(|f| f.name == "main") { self.out.push_str("\nint main(void) {\n    jx_binary_stdout();\n    jxu_main();\n    return 0;\n}\n"); }
     }
 
     fn bind(&mut self, n: &str, t: &Ty) -> String {
@@ -1538,6 +1538,20 @@ const RUNTIME: &str = include_str!("runtime.c");
 #include <stdbool.h>
 #include <string.h>
 #include <math.h>
+#include <stddef.h>
+
+#if defined(_MSC_VER)
+/* The generated C intentionally narrows double -> float (float literals, f32 results) and converts
+   between int64_t and size_t; silence MSVC conversion warnings so /W3 (/WX) builds stay clean. */
+#pragma warning(disable: 4244 4267 4305)
+/* Generated programs print LF line endings on every platform (no CRLF translation of stdout). */
+#include <fcntl.h>
+#include <io.h>
+static inline void jx_binary_stdout(void) { _setmode(_fileno(stdout), _O_BINARY); }
+#else
+static inline void jx_binary_stdout(void) { }
+#endif
+
 
 /* Jinx v0.1 C11 runtime. Strictly standard C11 (no GCC/Clang extensions) so it builds with
    GCC, Clang and MSVC. All functions are 'static inline': unused ones never warn. */
@@ -1700,6 +1714,8 @@ static inline bool jx_dtype_is_float(int32_t dt) { return dt == JX_F32 || dt == 
 static inline bool jx_dtype_is_unsigned(int32_t dt) { return dt == JX_U8 || dt == JX_U16 || dt == JX_U32 || dt == JX_U64 || dt == JX_USIZE; }
 
 static inline void *jx_xmalloc(size_t bytes) {
+    /* PTRDIFF_MAX is the largest object size; on 32-bit, 2.GB (= 2^31) exceeds it although it fits in size_t */
+    if (bytes > (size_t)PTRDIFF_MAX) { fprintf(stderr, "jinx runtime: allocation of %zu bytes exceeds the maximum object size on this platform\n", bytes); abort(); }
     void *p = malloc(bytes ? bytes : 1);
     if (!p) { fprintf(stderr, "jinx runtime: out of memory (%zu bytes)\n", bytes); abort(); }
     return p;
