@@ -7,11 +7,140 @@
 
 /* Jinx v0.1 C11 runtime. Strictly standard C11 (no GCC/Clang extensions) so it builds with
    GCC, Clang and MSVC. All functions are 'static inline': unused ones never warn. */
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wunused-function" /* clang warns about unused static inline functions (GCC does not) */
+#endif
 
 typedef struct { const char *ptr; size_t len; } jx_str;
 
 /* element types of tensors (fix 7: typed tensor storage) */
-enum { JX_F32 = 0, JX_F64 = 1, JX_I32 = 2, JX_I64 = 3, JX_BOOL = 4, JX_U8 = 5, JX_I8 = 6, JX_I16 = 7, JX_U16 = 8, JX_U32 = 9, JX_U64 = 10, JX_USIZE = 11 };
+enum { JX_F32 = 0, JX_F64 = 1, JX_I32 = 2, JX_I64 = 3, JX_BOOL = 4, JX_U8 = 5, JX_I8 = 6, JX_I16 = 7, JX_U16 = 8, JX_U32 = 9, JX_U64 = 10, JX_USIZE = 11, JX_F16 = 12, JX_BF16 = 13, JX_FP8 = 14 };
+/* ---- compact low-precision storage: f16 (IEEE-754 binary16), bf16 (bfloat16), fp8 (OCP E4M3) ----
+   Elements are stored as uint16_t (f16, bf16: 2 bytes) or uint8_t (fp8: 1 byte). All conversions
+   are pure integer arithmetic on bit patterns copied with memcpy (no type punning, no UB) and
+   round to nearest, ties to even. */
+static inline uint32_t jx_f32_bits(float f) { uint32_t u; memcpy(&u, &f, sizeof u); return u; }
+static inline float jx_bits_f32(uint32_t u) { float f; memcpy(&f, &u, sizeof f); return f; }
+
+/* round-to-nearest-even right shift of a 24-bit significand by 'shift' (1..31) */
+static inline uint32_t jx_rshift_rne(uint32_t m, uint32_t shift) {
+    uint32_t q, rem, half;
+    if (shift >= 32) return 0;
+    q = m >> shift;
+    rem = m & ((1u << shift) - 1u);
+    half = 1u << (shift - 1u);
+    if (rem > half || (rem == half && (q & 1u))) q++;
+    return q;
+}
+
+static inline uint16_t jx_f32_to_f16(float f) {
+    uint32_t x = jx_f32_bits(f);
+    uint32_t sign = (x >> 16) & 0x8000u;
+    uint32_t exp = (x >> 23) & 0xffu;
+    uint32_t man = x & 0x7fffffu;
+    int32_t e;
+    uint32_t h;
+    if (exp == 255u) { /* Inf, or NaN (kept NaN, quiet) */
+        if (man) return (uint16_t)(sign | 0x7e00u | (man >> 13));
+        return (uint16_t)(sign | 0x7c00u);
+    }
+    e = (int32_t)exp - 127 + 15;
+    if (e >= 31) return (uint16_t)(sign | 0x7c00u); /* overflow -> Inf */
+    if (e <= 0) { /* subnormal or zero */
+        if (e < -10) return (uint16_t)sign;
+        h = jx_rshift_rne(man | 0x800000u, (uint32_t)(14 - e));
+        return (uint16_t)(sign | h); /* may round up to the smallest normal (0x0400) */
+    }
+    h = ((uint32_t)e << 10) | (man >> 13);
+    {
+        uint32_t rem = man & 0x1fffu;
+        if (rem > 0x1000u || (rem == 0x1000u && (h & 1u))) h++; /* carry into exponent is correct */
+    }
+    return (uint16_t)(sign | h);
+}
+static inline float jx_f16_to_f32(uint16_t h) {
+    uint32_t sign = ((uint32_t)h & 0x8000u) << 16;
+    uint32_t exp = ((uint32_t)h >> 10) & 0x1fu;
+    uint32_t man = (uint32_t)h & 0x3ffu;
+    uint32_t out;
+    if (exp == 0u) {
+        if (man == 0u) out = sign;
+        else {
+            int32_t e = -1;
+            do { man <<= 1; e++; } while ((man & 0x400u) == 0u);
+            man &= 0x3ffu;
+            out = sign | ((uint32_t)(127 - 15 - e) << 23) | (man << 13);
+        }
+    } else if (exp == 31u) {
+        out = sign | 0x7f800000u | (man << 13);
+    } else {
+        out = sign | ((exp + 127u - 15u) << 23) | (man << 13);
+    }
+    return jx_bits_f32(out);
+}
+
+static inline uint16_t jx_f32_to_bf16(float f) {
+    uint32_t x = jx_f32_bits(f);
+    uint32_t lsb, r;
+    if (((x >> 23) & 0xffu) == 0xffu && (x & 0x7fffffu)) { /* NaN stays NaN */
+        r = x >> 16;
+        if ((r & 0x7fu) == 0u) r |= 0x0040u;
+        return (uint16_t)r;
+    }
+    lsb = (x >> 16) & 1u;
+    r = x + 0x7fffu + lsb; /* cannot overflow: |x| <= Inf bits */
+    return (uint16_t)(r >> 16);
+}
+static inline float jx_bf16_to_f32(uint16_t b) { return jx_bits_f32((uint32_t)b << 16); }
+
+/* OCP FP8 E4M3 (E4M3FN): bias 7, no infinities, 0x7f/0xff are NaN, max finite 448 (0x7e).
+   Overflow saturates to +/-448; NaN stays NaN. */
+static inline uint8_t jx_f32_to_fp8(float f) {
+    uint32_t x = jx_f32_bits(f);
+    uint32_t sign = (x >> 24) & 0x80u;
+    uint32_t exp = (x >> 23) & 0xffu;
+    uint32_t man = x & 0x7fffffu;
+    int32_t e;
+    uint32_t q;
+    if (exp == 255u) {
+        if (man) return (uint8_t)(sign | 0x7fu);
+        return (uint8_t)(sign | 0x7eu);
+    }
+    e = (int32_t)exp - 127 + 7;
+    if (e <= 0) { /* subnormal or zero: unit 2^-9, shift = 21 - e of the 24-bit significand */
+        if (e < -3) return (uint8_t)sign;
+        q = jx_rshift_rne(man | 0x800000u, (uint32_t)(21 - e));
+        return (uint8_t)(sign | q); /* may round up to the smallest normal (0x08) */
+    }
+    q = ((uint32_t)e << 3) | (man >> 20);
+    {
+        uint32_t rem = man & 0xfffffu;
+        if (rem > 0x80000u || (rem == 0x80000u && (q & 1u))) q++;
+    }
+    if (q > 0x7eu) q = 0x7eu; /* saturate to 448 (also catches e >= 16 and rounding overflow) */
+    return (uint8_t)(sign | q);
+}
+static inline float jx_fp8_to_f32(uint8_t b) {
+    uint32_t sign = ((uint32_t)b & 0x80u) << 24;
+    uint32_t exp = ((uint32_t)b >> 3) & 0xfu;
+    uint32_t man = (uint32_t)b & 0x7u;
+    uint32_t out;
+    if (exp == 0u) {
+        if (man == 0u) out = sign;
+        else {
+            int32_t e = -1;
+            do { man <<= 1; e++; } while ((man & 0x8u) == 0u);
+            man &= 0x7u;
+            out = sign | ((uint32_t)(127 - 7 - e) << 23) | (man << 20);
+        }
+    } else if (exp == 15u && man == 7u) {
+        out = sign | 0x7fc00000u;
+    } else {
+        out = sign | ((exp + 127u - 7u) << 23) | (man << 20);
+    }
+    return jx_bits_f32(out);
+}
+
 /* shape: real dimensions (rank 0 = unknown/flat, treated as 1-D of length len) */
 #define JX_MAX_RANK 8
 typedef struct { void *data; size_t len; const char *dev; int32_t dtype; int32_t rank; int64_t shape[JX_MAX_RANK]; } jx_tensor;
@@ -26,13 +155,14 @@ static inline size_t jx_dtype_size(int32_t dt) {
     switch (dt) {
         case JX_F64: case JX_I64: case JX_U64: return 8;
         case JX_F32: case JX_I32: case JX_U32: return 4;
-        case JX_I16: case JX_U16: return 2;
+        case JX_I16: case JX_U16: case JX_F16: case JX_BF16: return 2;
+        case JX_FP8: return 1;
         case JX_BOOL: case JX_U8: case JX_I8: return 1;
         case JX_USIZE: return sizeof(size_t);
         default: jx_fail("unknown tensor dtype"); return 4;
     }
 }
-static inline bool jx_dtype_is_float(int32_t dt) { return dt == JX_F32 || dt == JX_F64; }
+static inline bool jx_dtype_is_float(int32_t dt) { return dt == JX_F32 || dt == JX_F64 || dt == JX_F16 || dt == JX_BF16 || dt == JX_FP8; }
 static inline bool jx_dtype_is_unsigned(int32_t dt) { return dt == JX_U8 || dt == JX_U16 || dt == JX_U32 || dt == JX_U64 || dt == JX_USIZE; }
 
 static inline void *jx_xmalloc(size_t bytes) {
@@ -94,6 +224,9 @@ static inline int64_t jx_dim(jx_tensor t, int32_t i) { return t.rank > 0 ? t.sha
 /* ---- element access (as double / int64 / uint64) ---- */
 static inline double jx_get_f(const jx_tensor *t, size_t i) {
     switch (t->dtype) {
+        case JX_F16: return (double)jx_f16_to_f32(((const uint16_t *)t->data)[i]);
+        case JX_BF16: return (double)jx_bf16_to_f32(((const uint16_t *)t->data)[i]);
+        case JX_FP8: return (double)jx_fp8_to_f32(((const uint8_t *)t->data)[i]);
         case JX_F32: return (double)((const float *)t->data)[i];
         case JX_F64: return ((const double *)t->data)[i];
         case JX_I32: return (double)((const int32_t *)t->data)[i];
@@ -110,6 +243,7 @@ static inline double jx_get_f(const jx_tensor *t, size_t i) {
 }
 static inline int64_t jx_get_i(const jx_tensor *t, size_t i) {
     switch (t->dtype) {
+        case JX_F16: case JX_BF16: case JX_FP8: return (int64_t)jx_get_f(t, i);
         case JX_F32: return (int64_t)((const float *)t->data)[i];
         case JX_F64: return (int64_t)((const double *)t->data)[i];
         case JX_I32: return (int64_t)((const int32_t *)t->data)[i];
@@ -138,6 +272,9 @@ static inline uint64_t jx_get_u(const jx_tensor *t, size_t i) {
 }
 static inline void jx_put_f(jx_tensor *t, size_t i, double v) {
     switch (t->dtype) {
+        case JX_F16: ((uint16_t *)t->data)[i] = jx_f32_to_f16((float)v); break;
+        case JX_BF16: ((uint16_t *)t->data)[i] = jx_f32_to_bf16((float)v); break;
+        case JX_FP8: ((uint8_t *)t->data)[i] = jx_f32_to_fp8((float)v); break;
         case JX_F32: ((float *)t->data)[i] = (float)v; break;
         case JX_F64: ((double *)t->data)[i] = v; break;
         default: jx_fail("internal: float store into integer tensor");
@@ -157,6 +294,7 @@ static inline void jx_put_i(jx_tensor *t, size_t i, int64_t v) {
         case JX_USIZE: ((size_t *)t->data)[i] = (size_t)v; break;
         case JX_F32: ((float *)t->data)[i] = (float)v; break;
         case JX_F64: ((double *)t->data)[i] = (double)v; break;
+        case JX_F16: case JX_BF16: case JX_FP8: jx_put_f(t, i, (double)v); break;
         default: jx_fail("unknown tensor dtype");
     }
 }
@@ -259,6 +397,7 @@ static inline void jx_print_tensor(jx_tensor t) {
         if (i) fputs(", ", stdout);
         switch (t.dtype) {
             case JX_F32: jx_print_f64((double)((const float *)t.data)[i]); break;
+            case JX_F16: case JX_BF16: case JX_FP8: jx_print_f64(jx_get_f(&t, i)); break;
             case JX_F64: jx_print_f64_prec(((const double *)t.data)[i]); break;
             case JX_BOOL: fputs(((const uint8_t *)t.data)[i] ? "true" : "false", stdout); break;
             default:
@@ -680,3 +819,16 @@ static inline jx_tensor jx_causal_mask(jx_tensor a) {
 }
 
 static inline void jx_try_fail(bool is_ok) { if (!is_ok) { exit(1); } }
+
+/* Provided for Jinx programs that declare extern "C" write_stdout_bytes(ptr, len) -> i32
+   (examples/05_streaming_pipeline.jnx). Standard C11 fwrite, so it works on Windows/MSVC as well.
+   Returns the number of bytes written, or -1 on error. */
+int32_t write_stdout_bytes(const char *ptr, size_t len) {
+    size_t n;
+    fflush(stdout);
+    if (len == 0) return 0;
+    if (ptr == NULL) return -1;
+    n = fwrite(ptr, 1, len, stdout);
+    fflush(stdout);
+    return n == len ? (int32_t)n : -1;
+}

@@ -8,6 +8,14 @@ mod parser;
 
 use std::process::{exit, Command};
 
+/// true if `name` can be started (found on PATH or an existing path)
+fn compiler_available(name: &str) -> bool {
+    if name.contains('/') || name.contains('\\') { return std::path::Path::new(name).exists(); }
+    let path = match std::env::var_os("PATH") { Some(p) => p, None => return false };
+    let exts: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd", ".bat"] } else { &[""] };
+    std::env::split_paths(&path).any(|dir| exts.iter().any(|e| dir.join(format!("{}{}", name, e)).is_file()))
+}
+
 fn usage() -> ! {
     eprintln!("usage: jinx check <file.jnx>\n       jinx ast <file.jnx>\n       jinx ir <file.jnx>\n       jinx run <file.jnx> [--emit-c <out.c>]");
     exit(2)
@@ -65,15 +73,33 @@ fn main() {
             let dir = std::env::temp_dir().join(format!("jinx-run-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
             if let Err(e) = std::fs::create_dir_all(&dir) { eprintln!("jinx: cannot create temp dir: {}", e); exit(2); }
             let cfile = dir.join("out.c");
-            let bin = dir.join("out");
+            let bin = dir.join(if cfg!(windows) { "out.exe" } else { "out" });
             if let Err(e) = std::fs::write(&cfile, &c) { eprintln!("jinx: cannot write C: {}", e); exit(2); }
             if args.len() == 5 && args[3] == "--emit-c" { let _ = std::fs::write(&args[4], &c); }
-            let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-            let st = Command::new(&cc).args(["-std=c11", "-O2", "-Wall", "-Wextra"]).arg(&cfile).arg("-o").arg(&bin).arg("-lm").status();
+            // C compiler selection (portable across Linux, macOS and Windows):
+            //   $CC if set; otherwise the first compiler found on PATH:
+            //   Windows: cl (MSVC), clang, gcc, cc.  Unix: cc, clang, gcc.
+            // MSVC (cl / clang-cl) gets MSVC-style flags; everything else gets C11 GCC/Clang flags.
+            let candidates: &[&str] = if cfg!(windows) { &["cl", "clang", "gcc", "cc"] } else { &["cc", "clang", "gcc"] };
+            let cc = match std::env::var("CC") {
+                Ok(c) if !c.trim().is_empty() => c,
+                _ => candidates.iter().find(|c| compiler_available(c)).map(|c| c.to_string()).unwrap_or_else(|| candidates[0].to_string()),
+            };
+            let base = std::path::Path::new(&cc).file_name().map(|f| f.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            let msvc = base == "cl" || base == "cl.exe" || base.starts_with("clang-cl");
+            let mut cmd = Command::new(&cc);
+            if msvc {
+                cmd.arg("/nologo").arg("/std:c11").arg("/O2").arg("/W3").arg(&cfile);
+                cmd.arg(format!("/Fe:{}", bin.display()));
+                cmd.arg(format!("/Fo:{}", dir.join("out.obj").display()));
+            } else {
+                cmd.args(["-std=c11", "-O2", "-Wall", "-Wextra"]).arg(&cfile).arg("-o").arg(&bin).arg("-lm");
+            }
+            let st = cmd.status();
             match st {
                 Ok(s) if s.success() => {}
                 Ok(_) => { eprintln!("jinx: C compilation failed (generated C kept at {})", cfile.display()); exit(1); }
-                Err(e) => { eprintln!("jinx: cannot run {}: {}", cc, e); exit(2); }
+                Err(e) => { eprintln!("jinx: cannot run C compiler '{}': {} (install a C11 compiler or set CC)", cc, e); exit(2); }
             }
             let st = Command::new(&bin).status();
             let _ = std::fs::remove_dir_all(&dir);

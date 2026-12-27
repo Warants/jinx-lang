@@ -71,6 +71,26 @@ rm -f /tmp/jinx-early-return-$$.c
 # --- audit block 3: IR / C runtime fixes (end-to-end) ---
 rt=0
 T=$(mktemp -d)
+
+# C compiler used for the direct C checks below (jinx run picks its own compiler the same way).
+# $CC if set, otherwise cc / clang / gcc, or cl (MSVC) on Windows. MSVC gets MSVC-style flags.
+if [ -z "$CC" ]; then
+  for c in cc clang gcc cl; do if command -v "$c" >/dev/null 2>&1; then CC=$c; break; fi; done
+fi
+CC=${CC:-cc}
+case "$(basename "$CC" | tr 'A-Z' 'a-z')" in cl|cl.exe|clang-cl|clang-cl.exe) MSVC=1;; *) MSVC=0;; esac
+EXE=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe";; esac
+# cbuild <out> <src> [flags...]: compile+link one generated C file
+cbuild() {
+  local out=$1 src=$2; shift 2
+  if [ $MSVC -eq 1 ]; then
+    local mflags=()
+    for f in "$@"; do case "$f" in -O1|-g) ;; -O2) mflags+=(/O2);; -Wall|-Wextra) mflags+=(/W3);; -Werror) mflags+=(/WX);; -std=c11) mflags+=(/std:c11);; *) mflags+=("$f");; esac; done
+    "$CC" /nologo "${mflags[@]}" "$src" "/Fe:$out$EXE" "/Fo:$out.obj" >"$T/clout" 2>&1
+  else
+    "$CC" "$@" "$src" -lm -o "$out"
+  fi
+}
 # run_ok <file> <expected stdout>
 run_ok() {
   local out rc
@@ -110,33 +130,45 @@ run_ok tests/run/16_streaming_result.jnx "$(printf 'tok_0  0.0\ntok_1  0.0\ntok_
 run_ok tests/run/17_extern_strlen.jnx "5 true 5"
 run_ok tests/run/18_tensor_ops_nd.jnx "$(printf '[4.0, 5.0, 10.0, 11.0, 16.0, 17.0, 22.0, 23.0]\n[1.0, 7.0, 4.0, 10.0, 2.0, 8.0, 5.0, 11.0, 3.0, 9.0, 6.0, 12.0]\n[7, 10, 15, 22]\nfalse negatief\n42\ngoed\nfalse kapot')"
 run_abort tests/run/18_nd_index_oob.jnx "tensor index 3 out of bounds for dimension 1 of size 3"
-# examples 02, 03 and 05 must generate strict C11 (they have no runnable main / undefined extern symbol)
-for f in examples/02_mlp_fusion.jnx examples/03_attention.jnx examples/05_streaming_pipeline.jnx; do
-  if "$JINX" run "$f" --emit-c "$T/ex.c" >/dev/null 2>&1 || [ -s "$T/ex.c" ]; then :; fi
-  if cc -std=c11 -O2 -Wall -Wextra -Werror -c "$T/ex.c" -o "$T/ex.o" 2>"$T/ccerr"; then echo "PASS  c11   $f generates strict C11 (compiled with -Wall -Wextra -Werror)"; rt=$((rt+1)); else bad "strict C11 $f"; cat "$T/ccerr"; fi
-done
-if grep -q 'jx_silu(jx_matmul' "$T/ex.c" || true; then :; fi
+# examples 02, 03 and 05 are directly runnable via jinx run (main added; write_stdout_bytes provided by the runtime)
+run_ok examples/02_mlp_fusion.jnx "swiglu = [3.22266, 3.22266, 0.445801, 0.445801]"
+run_ok examples/03_attention.jnx "$(printf 'KV-cache klaar op positie 0\nattention = [1.0, 2.0, 2.0, 3.0, 5.0, 6.0, 6.0, 7.0]')"
+run_ok examples/05_streaming_pipeline.jnx "$(printf 'tok_0 tok_1 tok_2 emitted: true 3\nempty: true 0')"
+if "$JINX" ir examples/02_mlp_fusion.jnx 2>/dev/null | grep -q 'FusedKernel swiglu {' && "$JINX" ir examples/03_attention.jnx 2>/dev/null | grep -q 'FusedKernel causal_attention {'; then echo "PASS  ir    examples 02/03 keep their FusedKernel blocks after adding main"; rt=$((rt+1)); else bad "FusedKernel lost in 02/03"; fi
+
+# real compact f16 / bf16 / fp8 storage
+run_ok tests/run/19_low_precision.jnx "$(printf '[0.1, 0.333333, 1.0, 3.14159]\n[0.0999756, 0.333252, 1.0, 3.14062]\n[0.100098, 0.333984, 1.0, 3.14062]\n[0.101562, 0.34375, 1.0, 3.25]\n[448.0, -448.0, 448.0] [1000.0]\n[0.0, 0.0, 0.0] [1.0, 1.0, 1.0] [1.0, 1.0, 1.0, 1.0]\n[0.0, 0.101562, 2.5, 448.0] 0.101562 448.0\n[0.199951, 0.666504, 2.0, 6.28125] [0.200195, 0.667969, 2.0, 6.28125] [0.203125, 0.6875, 2.0, 6.5]\n[true, true, true, true]\n[2.0, 2.0, 2.0, 2.0]\n[2.0, 2.0, 2.0, 2.0]\n[0.0524902, 0.194092, 0.730957, 3.00977]\n[0.0320435, 0.0871582, 0.236938, 0.644043]\n[1.0, -inf, 1.0, 1.0]\n10.9846')"
+if grep -q 'jx_tensor_from(__jx_t_lit_1, 4, 0, 12)' "$T/19_low_precision.jnx.c" && grep -q 'jx_tensor_from(__jx_t_lit_2, 4, 0, 13)' "$T/19_low_precision.jnx.c" && grep -q 'jx_tensor_from(__jx_t_lit_3, 4, 0, 14)' "$T/19_low_precision.jnx.c"; then echo "PASS  c     19_low_precision: f16/bf16/fp8 literals stored with dtype codes 12/13/14"; rt=$((rt+1)); else bad "low-precision dtype codes"; fi
+# storage size: f16 and bf16 use 2 bytes per element, fp8 uses 1 byte
+cat > "$T/sizes.c" <<EOF
+#include "$PWD/src/runtime.c"
+#include <stdio.h>
+int main(void) { printf("%zu %zu %zu %zu\n", jx_dtype_size(JX_F16), jx_dtype_size(JX_BF16), jx_dtype_size(JX_FP8), jx_dtype_size(JX_F32)); return 0; }
+EOF
+if cbuild "$T/sizes" "$T/sizes.c" -std=c11 -Wall -Wextra -Werror 2>"$T/ccerr" && [ "$("$T/sizes$EXE")" = "2 2 1 4" ]; then echo "PASS  c     dtype sizes: f16 = 2, bf16 = 2, fp8 = 1 bytes (f32 = 4)"; rt=$((rt+1)); else bad "dtype sizes"; fi
+
 
 # AddressSanitizer + LeakSanitizer + UBSan on every runnable generated program
 san_ok=1; san_n=0
-if cc -std=c11 -fsanitize=address,leak -x c - -o "$T/sanprobe" >/dev/null 2>&1 <<<'int main(void){return 0;}'; then
-  for f in examples/01_hello_tensor.jnx tests/ir/early_return_region.jnx tests/run/*.jnx; do
+echo 'int main(void){return 0;}' > "$T/sanprobe.c"
+if [ $MSVC -eq 0 ] && "$CC" -std=c11 -fsanitize=address,leak "$T/sanprobe.c" -o "$T/sanprobe" >/dev/null 2>&1; then
+  for f in examples/01_hello_tensor.jnx examples/02_mlp_fusion.jnx examples/03_attention.jnx examples/05_streaming_pipeline.jnx tests/ir/early_return_region.jnx tests/run/*.jnx; do
     case "$f" in *oob_runtime*|*negative_runtime*|*div_zero*|*mod_zero*|*div_overflow*|*nd_index_oob*) continue;; esac
     "$JINX" run "$f" --emit-c "$T/san.c" >/dev/null 2>&1
-    if ! cc -std=c11 -O1 -g -fsanitize=address,leak,undefined -fno-sanitize-recover=all "$T/san.c" -lm -o "$T/san" 2>"$T/ccerr"; then san_ok=0; bad "sanitizer build $f"; cat "$T/ccerr"; continue; fi
-    if ! "$T/san" >/dev/null 2>"$T/sanerr"; then san_ok=0; bad "sanitizer errors $f"; grep -E 'ERROR|SUMMARY|runtime error' "$T/sanerr" | head -3; fi
+    if ! cbuild "$T/san" "$T/san.c" -std=c11 -O1 -g -fsanitize=address,leak,undefined -fno-sanitize-recover=all 2>"$T/ccerr"; then san_ok=0; bad "sanitizer build $f"; cat "$T/ccerr"; continue; fi
+    if ! "$T/san$EXE" >/dev/null 2>"$T/sanerr"; then san_ok=0; bad "sanitizer errors $f"; grep -E 'ERROR|SUMMARY|runtime error' "$T/sanerr" | head -3; fi
     san_n=$((san_n+1))
   done
   if [ $san_ok -eq 1 ]; then echo "PASS  leak  $san_n runnable programs: AddressSanitizer/LeakSanitizer/UBSan report no leaks or errors"; rt=$((rt+1)); fi
 else
-  echo "SKIP  leak  sanitizer unavailable"
+  echo "SKIP  leak  sanitizer unavailable (ASan/LSan/UBSan need GCC or Clang)"
 fi
 
 # strict C11 compile of every generated C file: -Wall -Wextra -Werror
 strict_ok=1
-for f in examples/01_hello_tensor.jnx tests/ir/early_return_region.jnx tests/run/*.jnx; do
+for f in examples/01_hello_tensor.jnx examples/02_mlp_fusion.jnx examples/03_attention.jnx examples/05_streaming_pipeline.jnx tests/ir/early_return_region.jnx tests/run/*.jnx; do
   "$JINX" run "$f" --emit-c "$T/strict.c" >/dev/null 2>&1 || continue   # abort tests still emit C
-  if ! cc -std=c11 -O2 -Wall -Wextra -Werror "$T/strict.c" -lm -o "$T/strict" 2>"$T/ccerr"; then strict_ok=0; bad "cc -std=c11 -Wall -Wextra -Werror $f"; cat "$T/ccerr"; fi
+  if ! cbuild "$T/strict" "$T/strict.c" -std=c11 -O2 -Wall -Wextra -Werror 2>"$T/ccerr"; then strict_ok=0; bad "cc -std=c11 -Wall -Wextra -Werror $f"; cat "$T/ccerr"; fi
 done
 if [ $strict_ok -eq 1 ]; then echo "PASS  c11   all generated C compiles with -std=c11 -Wall -Wextra -Werror"; rt=$((rt+1)); fi
 if grep -q '__attribute__' src/runtime.c; then bad "runtime.c contains GCC-specific __attribute__"; else echo "PASS  c11   src/runtime.c has no GCC/Clang-specific attributes (MSVC portable)"; rt=$((rt+1)); fi
@@ -144,27 +176,31 @@ if grep -q '__attribute__' src/runtime.c; then bad "runtime.c contains GCC-speci
 # heap-tensor leak check: 1,000,000 iterations allocating temporaries + returned heap tensors
 run_ok tests/run/04_heap_leak_loop.jnx "$(printf '3e+06 [6.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]')"
 "$JINX" run tests/run/04_heap_leak_loop.jnx --emit-c "$T/leak.c" >/dev/null 2>&1
-if cc -std=c11 -O1 -g -fsanitize=address,leak "$T/leak.c" -lm -o "$T/leak" 2>/dev/null; then
-  if "$T/leak" >/dev/null 2>"$T/asan"; then echo "PASS  leak  tests/run/04_heap_leak_loop.jnx: AddressSanitizer/LeakSanitizer reports no leaks or errors"; rt=$((rt+1)); else bad "sanitizer errors in leak loop"; cat "$T/asan"; fi
+if [ $MSVC -eq 0 ] && cbuild "$T/leak" "$T/leak.c" -std=c11 -O1 -g -fsanitize=address,leak 2>/dev/null; then
+  if "$T/leak$EXE" >/dev/null 2>"$T/asan"; then echo "PASS  leak  tests/run/04_heap_leak_loop.jnx: AddressSanitizer/LeakSanitizer reports no leaks or errors"; rt=$((rt+1)); else bad "sanitizer errors in leak loop"; cat "$T/asan"; fi
 else
   echo "SKIP  leak  sanitizer unavailable"
 fi
-cc -std=c11 -O2 "$T/leak.c" -lm -o "$T/leak_plain"
-peak=$(python3 - "$T/leak_plain" <<'PY'
+cbuild "$T/leak_plain" "$T/leak.c" -std=c11 -O2
+peak=$(python3 - "$T/leak_plain$EXE" <<'PY'
 import subprocess, sys, time
 p = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL)
 peak = 0
 while p.poll() is None:
-    try:
+    try:  # Linux
         for l in open(f"/proc/{p.pid}/status"):
             if l.startswith("VmRSS"): peak = max(peak, int(l.split()[1]))
     except Exception:
-        pass
+        try:  # macOS / other Unix: ps reports RSS in kB
+            out = subprocess.run(["ps", "-o", "rss=", "-p", str(p.pid)], capture_output=True, text=True).stdout.strip()
+            if out: peak = max(peak, int(out))
+        except Exception:
+            pass
     time.sleep(0.005)
 print(peak if p.returncode == 0 else -1)
 PY
 )
-if [ "$peak" -gt 0 ] && [ "$peak" -lt 20000 ]; then echo "PASS  leak  heap-tensor loop (1M iterations): peak RSS ${peak} kB stays flat (< 20000 kB)"; rt=$((rt+1)); else bad "heap-tensor loop RSS not flat (peak ${peak} kB)"; fi
+if [ "$peak" -eq 0 ]; then echo "SKIP  leak  heap-tensor loop RSS measurement unavailable on this platform"; elif [ "$peak" -gt 0 ] && [ "$peak" -lt 20000 ]; then echo "PASS  leak  heap-tensor loop (1M iterations): peak RSS ${peak} kB stays flat (< 20000 kB)"; rt=$((rt+1)); else bad "heap-tensor loop RSS not flat (peak ${peak} kB)"; fi
 rm -rf "$T"
 
 out=$("$JINX" run examples/01_hello_tensor.jnx 2>&1); rc=$?

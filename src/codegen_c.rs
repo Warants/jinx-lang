@@ -140,8 +140,11 @@ fn dtype_code(d: &str) -> i32 {
         "u32" => 9,
         "u64" => 10,
         "usize" => 11,
+        "f16" => 12,
+        "bf16" => 13,
+        "fp8" => 14,
         "{integer}" => 3,
-        _ => 0, // f32, f16, bf16, fp8, {float}: stored as float in v0.1
+        _ => 0, // f32, {float}
     }
 }
 
@@ -531,7 +534,7 @@ impl CGen {
             IrStmt::If { cond, then, els } => {
                 let c = self.expr(cond);
                 self.flush_pre(d, o);
-                o.push_str(&format!("{}if ({}) ", pad, c));
+                o.push_str(&format!("{}if (!!({})) ", pad, c));
                 self.scoped(then, d, o, "");
                 if !els.is_empty() {
                     while o.ends_with('\n') { o.pop(); }
@@ -781,9 +784,11 @@ impl CGen {
                 let dt = elem_dtype(&e.ty);
                 let code = dtype_code(&dt);
                 let ct = match code { 1 => "double", 2 => "int32_t", 3 => "int64_t", 4 => "uint8_t", 5 => "uint8_t", 6 => "int8_t", 7 => "int16_t", 8 => "uint16_t", 9 => "uint32_t", 10 => "uint64_t", 11 => "size_t", _ => "float" };
+                // compact dtypes: the literal array holds plain floats; jx_tensor_from quantizes into f16/bf16/fp8 storage
+                let src_code = if code >= 12 { 0 } else { code };
                 let lit = if vals.is_empty() { "0".to_string() } else { vals.join(", ") };
                 self.pre.push(format!("{} {}[] = {{{}}};", ct, name, lit));
-                format!("jx_tensor_from({}, {}, {}, {})", name, vals.len(), code, code)
+                format!("jx_tensor_from({}, {}, {}, {})", name, vals.len(), src_code, code)
             }
             IrExprKind::StructLit { name, fields } => {
                 let fs: Vec<String> = fields.iter().map(|(n, v)| format!(".jxu_{} = {}", n, self.expr(v))).collect();
