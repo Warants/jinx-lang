@@ -21,3 +21,25 @@ fn swiglu<B, S, D, H>(
     let up   = x @ w.w_up           // [B, S, H]
     return (gate * up) @ w.w_down   // [B, S, D] — mismatch is compile-error
 }
+
+// Direct uitvoerbaar met `jinx run examples/02_mlp_fusion.jnx`: kleine concrete tensors
+// (B = 1, S = 2, D = 2, H = 2) door dezelfde generieke swiglu-functie.
+fn main() {
+    region mem(1.MB, @gpu) {
+        let mut x = mem.zeros<f16>[1, 2, 2]
+        x[0, 0, 0] = 1.0
+        x[0, 0, 1] = 2.0
+        x[0, 1, 0] = 0.5
+        x[0, 1, 1] = -1.0
+        let mut g = mem.zeros<f16>[2, 2]
+        g[0, 0] = 1.0
+        g[1, 1] = 1.0
+        let mut u = mem.zeros<f16>[2, 2]
+        u[0, 0] = 2.0
+        u[1, 1] = 0.5
+        let d = mem.ones<f16>[2, 2]
+        let w = SwiGluWeights<2, 2> { w_gate: g, w_up: u, w_down: d }
+        let y = swiglu(x, w)
+        print("swiglu =", y)
+    }
+}

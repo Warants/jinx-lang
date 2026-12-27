@@ -32,3 +32,12 @@ fn stream_tokens(prompt: str, max_tokens: usize) -> result<usize, str> {
 
     return ok(emitted)
 }
+
+// Direct uitvoerbaar met `jinx run examples/05_streaming_pipeline.jnx`:
+// write_stdout_bytes wordt door de Jinx C11-runtime geleverd (fwrite naar stdout).
+fn main() {
+    let r = stream_tokens("hallo", 3)
+    print("emitted:", r.is_ok, r.ok)
+    let e = stream_tokens("hallo", 0)
+    print("empty:", e.is_ok, e.ok)
+}

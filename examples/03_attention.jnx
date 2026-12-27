@@ -34,3 +34,24 @@ fn run_session() {
         print("KV-cache klaar op positie", cache.pos)
     }
 }
+
+// Direct uitvoerbaar met `jinx run examples/03_attention.jnx`: eerst de KV-cache-sessie,
+// daarna causal attention op kleine concrete tensors (B = 1, T = 2, Heads = 2, HeadDim = 2).
+fn main() {
+    run_session()
+    region probe(1.MB, @gpu) {
+        let q = probe.ones<f16>[1, 2, 2, 2]
+        let k = probe.ones<f16>[1, 2, 2, 2]
+        let mut v = probe.zeros<f16>[1, 2, 2, 2]
+        v[0, 0, 0, 0] = 1.0
+        v[0, 0, 0, 1] = 2.0
+        v[0, 0, 1, 0] = 3.0
+        v[0, 0, 1, 1] = 4.0
+        v[0, 1, 0, 0] = 5.0
+        v[0, 1, 0, 1] = 6.0
+        v[0, 1, 1, 0] = 7.0
+        v[0, 1, 1, 1] = 8.0
+        let out = causal_attention(q, k, v)
+        print("attention =", out)
+    }
+}
