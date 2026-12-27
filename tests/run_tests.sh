@@ -144,8 +144,9 @@ if "$JINX" ir examples/02_mlp_fusion.jnx 2>/dev/null | grep -q 'FusedKernel swig
 run_ok tests/run/19_low_precision.jnx "$(printf '[0.1, 0.333333, 1.0, 3.14159]\n[0.0999756, 0.333252, 1.0, 3.14062]\n[0.100098, 0.333984, 1.0, 3.14062]\n[0.101562, 0.34375, 1.0, 3.25]\n[448.0, -448.0, 448.0] [1000.0]\n[0.0, 0.0, 0.0] [1.0, 1.0, 1.0] [1.0, 1.0, 1.0, 1.0]\n[0.0, 0.101562, 2.5, 448.0] 0.101562 448.0\n[0.199951, 0.666504, 2.0, 6.28125] [0.200195, 0.667969, 2.0, 6.28125] [0.203125, 0.6875, 2.0, 6.5]\n[true, true, true, true]\n[2.0, 2.0, 2.0, 2.0]\n[2.0, 2.0, 2.0, 2.0]\n[0.0524902, 0.194092, 0.730957, 3.00977]\n[0.0320435, 0.0871582, 0.236938, 0.644043]\n[1.0, -inf, 1.0, 1.0]\n10.9846')"
 if grep -q 'jx_tensor_from(__jx_t_lit_1, 4, 0, 12)' "$T/19_low_precision.jnx.c" && grep -q 'jx_tensor_from(__jx_t_lit_2, 4, 0, 13)' "$T/19_low_precision.jnx.c" && grep -q 'jx_tensor_from(__jx_t_lit_3, 4, 0, 14)' "$T/19_low_precision.jnx.c"; then echo "PASS  c     19_low_precision: f16/bf16/fp8 literals stored with dtype codes 12/13/14"; rt=$((rt+1)); else bad "low-precision dtype codes"; fi
 # storage size: f16 and bf16 use 2 bytes per element, fp8 uses 1 byte
-cat > "$T/sizes.c" <<EOF
-#include "$PWD/src/runtime.c"
+cp src/runtime.c "$T/runtime.c"
+cat > "$T/sizes.c" <<'EOF'
+#include "runtime.c"
 #include <stdio.h>
 int main(void) { printf("%zu %zu %zu %zu\n", jx_dtype_size(JX_F16), jx_dtype_size(JX_BF16), jx_dtype_size(JX_FP8), jx_dtype_size(JX_F32)); return 0; }
 EOF
