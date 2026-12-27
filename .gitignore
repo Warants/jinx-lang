@@ -1,3 +1,6 @@
 /target/
 *.o
 *.out
+benchmarks/build/
+benchmarks/results/*.log
+benchmarks/results/last.out

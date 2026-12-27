@@ -1,0 +1,140 @@
+# Positionering van Jinx (`.jnx`)
+
+## 1. De ene concrete klus
+**Lokale AI-modellen en inference-pipelines verschepen als één leesbaar `.jnx`-bestand dat op elke PC compileert naar één kleine, snelle native binary — zonder Python, Docker, conda, pip of runtime-crashes.**
+
+Halide won niet door een algemene taal voor alles te zijn, maar door één taak aantoonbaar beter te doen dan handgeschreven C++. Jinx volgt dezelfde strategie: eerst onverslaanbaar worden voor lokale, zelfstandige AI-inference op eigen hardware, en pas daarna verbreden.
+
+---
+
+## 2. Waarom klanten `.jnx`-bestanden moeten gebruiken
+
+1. **Geen dependency-hel ("1 bestand -> 1 binary")**
+   - Bij Python-projecten moet een gebruiker eerst de juiste Python-versie, venv/conda, PyTorch, CUDA-drivers en gigabytes aan packages werkend krijgen.
+   - Een `.jnx`-bestand is één compact, leesbaar tekstbestand dat direct compileert naar een zelfstandige binary op Linux, macOS en Windows.
+
+2. **Fouten vóórdat je draait, niet bij de klant**
+   - Verkeerde tensor-dimensies, gemengde devices (`@cpu` vs `@gpu`) of geheugen dat uit een `region` ontsnapt worden tijdens `jinx check` geblokkeerd.
+   - Geen runs die pas na minuten crashen op een shape-mismatch of ongeldige geheugentoegang.
+
+3. **Voorspelbaar geheugen zonder garbage-collector-haperingen**
+   - Met expliciete `region`-blokken (bijv. `region(2.GB)`) ligt het geheugenbudget vooraf vast en wordt tussentijds geheugen deterministisch opgeruimd — ook bij vroege `return`- en `?`-foutpaden.
+   - Cruciaal op laptops en desktops met beperkt RAM en VRAM.
+
+4. **Volledige controle en geen vendor lock-in**
+   - Platte, auditeerbare `.jnx`-broncode die compileert naar standaard C11.
+   - Geen verplichte cloud-API, geen verborgen telemetrie, en directe `extern "C"`-interop met bestaande C-libraries.
+
+---
+
+## 3. Wat Jinx beter doet dan de concurrentie
+
+| Alternatief | Sterke punt van alternatief | Waar `.jnx` concreet beter is |
+| --- | --- | --- |
+| **Python / PyTorch** | Enorm ecosysteem, snel prototypen | Geen gigabytes aan runtime of versieconflicten; compile-time shape- en device-checks; directe native binary zonder GIL/GC-overhead. |
+| **C / C++** | Maximale controle en snelheid | Dezelfde C11-snelheid en `extern "C"`-koppeling, maar zonder handmatige `malloc`/`free`-lekken, pointer-risico's of duizenden regels boilerplate. |
+| **Rust** | IJzersterk geheugenbeheer zonder GC | Tensor-shapes, compacte `f16`/`bf16`/`fp8`-opslag en `region`-geheugen zijn ingebouwd in de taal zelf, met een veel lagere drempel voor AI-code. |
+| **CUDA** | Hoogste pieksnelheid op NVIDIA-GPU's | Niet vastgeketend aan één GPU-fabrikant; één `.jnx`-bronbestand voor CPU en (straks) meerdere hardware-targets met compile-time device-veiligheid en deadlock-checks op `barrier()`. |
+| **Mojo** | Python-achtige syntax + MLIR | Klein, lichtgewicht en draagbaar via standaard C11 op elke PC zonder zware eigen runtime of vendor lock-in. |
+
+---
+
+## 4. Eerlijke stand van zaken en prioriteiten
+
+**Wat vandaag al aantoonbaar werkt (geverifieerd):**
+- Werkende Jinx-compiler en C11-backend met **80/80 geslaagde tests**, 0 compiler-warnings, en 0 lekken onder AddressSanitizer, LeakSanitizer en UBSan.
+- Groene CI op **Linux, macOS en Windows (MSVC)**.
+- Compile-time shape-, device- en region-escape-checks, compacte `f16`/`bf16`/`fp8`-opslag en `extern "C"`-interop.
+
+**Strategische volgorde:**
+- **Nu eerst:** alles in de kern en de **hardware-versnelde matmul-backend** (zie sectie 5) rock-solid en snel werkend krijgen.
+- **Later (nog te vroeg):** directe GGUF-gewichten laden en de keuze *óf* Jinx open source wordt — pas beslissen zodra de techniek volledig staat.
+
+---
+
+## 5. Uitwerking stap 2: Hardware-versnelde matmul-backend
+
+### Doel
+De huidige C11-matmul in `src/runtime.c` is een simpele triple-loop (`i-j-k`). Voor echte lokale AI-inference moet `matmul` in Jinx op CPU op het niveau van OpenBLAS/Accelerate komen en daarna op GPU via `@gpu` schalen — zonder dat `.jnx`-code verandert en zonder dat draagbaarheid op Linux/macOS/Windows kapot gaat.
+
+### Fase 2A — Snelle CPU-matmul (directe winst, 0 verplichte dependencies)
+1. **Cache-vriendelijke C11-fallback (`i-k-j` + tiling + `restrict`):**
+   - Herorden de loops naar `i-k-j` met blokken (bijv. 64×64) zodat de binnenste loop sequentieel over geheugen loopt en GCC/Clang/MSVC automatisch AVX2/NEON-SIMD vectoriseren.
+   - Optionele multi-threading via OpenMP (`#pragma omp parallel for` op de buitenste dimensie voor grote matrices, uitgeschakeld voor kleine matrices zodat er geen thread-overhead is).
+2. **Optionele systeem-BLAS (`--blas` / auto-detect):**
+   - **macOS:** Apple `Accelerate` (`-framework Accelerate`, `cblas_sgemm` — standaard aanwezig op elke Mac, direct snel op M2 Max).
+   - **Linux / Windows:** `OpenBLAS` indien aanwezig, anders naadloze fallback naar de getilede C11-kernel.
+   - **Belangrijk:** één uniforme C-interface `jx_matmul_f32(...)` in `src/runtime.c`; de gegenereerde `.c`-code verandert niet.
+
+### Fase 2B — Snelle lage-precisie matmul (`f16` / `bf16` / `fp8`)
+- Directe gevectoriseerde kernels die `f16`/`bf16`/`fp8` blokgewijs uitpakken in registers en accumuleren in `f32`.
+- Voordeel: 2× tot 4× minder geheugenbandbreedte (de echte bottleneck bij lokale LLM-inference) zonder nauwkeurigheidsverlies in de accumulator.
+
+### Fase 2C — Echte GPU-backends achter `@gpu`
+De taal heeft `@gpu`, `.to(@gpu)` en deadlock-vrije `barrier()` al in de checker. De backend koppelt dat per platform aan een dunne C-bridge:
+1. **Apple Silicon — Metal / MPS:** eerst bouwen en meten op de MacBook Pro M2 Max (96 GB unified memory, zero-copy buffers).
+2. **NVIDIA — CUDA / cuBLAS:** testen op de Windows RTX 3060 (12 GB VRAM).
+3. **Overige GPU's — Vulkan Compute:** draagbare fallback voor AMD/Intel-GPU's.
+
+### Harde acceptatiecriteria per fase (zelf-audit)
+- **Numerieke gelijkheid:** maximale afwijking t.o.v. de referentie-C11-loop `< 1e-4` op `f32`.
+- **Geheugen & veiligheid:** 0 fouten/lekken onder ASan/LSan/UBSan en 0 warnings onder `-Wall -Wextra -Werror` op Linux, macOS en Windows (MSVC).
+- **Bewijs uit benchmarks:** elke fase moet aantoonbaar sneller zijn in `/workspace/jinx-lang/benchmarks/` met reproduceerbare getallen (mediaan van 3 runs + peak RSS).
+
+---
+
+## 6. Benodigde software, eindgebruiker-eisen en status op Apple M2 Max
+
+> **Eerlijke noot:** De meetcijfers hieronder komen uit onze interne benchmark (`/workspace/jinx-lang/benchmarks/RESULTS.md`, gemeten op de Linux x86_64 CPU-box op 27-12-2026: MLP `128×256 @ 256×128 -> SiLU -> @ 128×256`, 10 iteraties, `f64`).
+
+| Partij | Nodig om te bouwen | Nodig om te draaien (bij klant) | Gemeten (Linux CPU-box) | Draait nu op Apple M2 Max MacBook? |
+| --- | --- | --- | --- | --- |
+| **Jinx (`.jnx`)** | `jinx`-binary + standaard C11-compiler (`cc`/`clang`/`gcc`/MSVC) | **Niets** (1 standalone binary, ~39–54 KB) | `0,125 s` (`gcc -O3`), `5,9 MiB` RSS | **Ja (CPU nu direct)** via Xcode Command Line Tools (`clang`); Metal GPU-backend komt in Fase 2C. |
+| **Python + NumPy** | Python 3 + `pip`/`venv`/`conda` + NumPy + OpenBLAS (~150–400 MB; met PyTorch meerdere GB) | Volledige Python-omgeving + juiste packages | `0,109 s` *(0,077 s import)*, `28,7 MiB` RSS | **Ja**, mits Python + NumPy/venv geïnstalleerd zijn (via Homebrew/conda). |
+| **C++ (C++17)** | C++-compiler (`clang++`/`g++`/MSVC) + evt. CMake/BLAS | **Niets** (1 standalone binary, ~15–16 KB) | `0,096 s`, `5,9 MiB` RSS | **Ja**, direct via Xcode Command Line Tools (`clang++`). |
+| **Rust** | `rustup` + `rustc` + `cargo` (~1 GB toolchain) | **Niets** (1 standalone binary, ~420 KB gestript) | `0,097 s`, `5,9 MiB` RSS | **Ja**, zodra `rustup`/`rustc` geïnstalleerd is. |
+| **CUDA** | NVIDIA CUDA Toolkit (`nvcc`) + NVIDIA-driver + ondersteunde C++-compiler (meerdere GB) | NVIDIA GPU + passende CUDA-driver/runtime | *Niet meetbaar op CPU-box* | **Nee** — CUDA werkt uitsluitend op NVIDIA-GPU's, niet op Apple Silicon (wel straks op Windows RTX 3060). |
+| **Mojo** | Modular SDK / `magic` package manager + eigen runtime | Mojo-runtime / gecompileerde Modular-binary | *Niet meetbaar op CPU-box* | **Alleen met aparte Modular SDK** (niet standaard aanwezig; Apple-GPU-support is nog in opbouw). |
+
+---
+
+## 7. Adoptie- en migratiestrategie: pijnloos overstappen naar `.jnx`
+
+### Het kernprobleem
+`.jnx` is een gloednieuw bestandsformaat dat nog nergens standaard wordt herkend. Niemand herschrijft op dag 1 een werkende Python-, C++- of Rust-codebase, en geen enkele hardware-eigenaar wil nieuwe drivers of complexe runtimes installeren voor één nieuw formaat.
+
+**Kernprincipe:** geen "alles-of-niets"-overstap. `.jnx` schuift eerst geruisloos **naast** bestaande software als losse, uitwisselbare bouwsteen.
+
+---
+
+### A. Voor software-ontwikkelaars (Python, C++, Rust)
+1. **Inbedden in plaats van vervangen (C-ABI als universele brug)**
+   - Omdat Jinx al naar standaard C11 compileert, is de kortste brug een export-modus (`jinx build --shared`, gepland) die naast de binary een standaard `.so` / `.dylib` / `.dll` plus een schone C-header (`.h`) genereert.
+   - **C / C++:** direct `#include "stap.h"` en linken zonder extra runtime.
+   - **Python:** direct aanroepen via `ctypes` of een dunne gegenereerde wrapper — de bestaande Python-app blijft staan, alleen de trage of geheugenkritische stap draait in `.jnx`.
+   - **Rust:** directe koppeling via standaard `extern "C"` FFI.
+2. **Bestaande dataformaten hergebruiken (geen eigen data-eiland)**
+   - Geen verplicht nieuw gewichten-formaat verzinnen. Eerst simpele, universele binaire tensors (raw `f32`/`f16`, `.npy`) in- en uitvoeren, en later pas (zodra de kern staat) directe GGUF/safetensors-bruggen.
+3. **Herkenbaarheid en lage instapdrempel**
+   - Korte "Voor/Na"-migratievoorbeelden (1-op-1 van NumPy/PyTorch en C++ naar `.jnx`, inclusief automatische checksum-vergelijking zoals in `benchmarks/`).
+   - Lichte editor-ondersteuning (syntax-highlighting en `jinx check`-foutmeldingen in VS Code / Cursor) zodat `.jnx` direct vertrouwd aanvoelt.
+
+---
+
+### B. Voor hardware-eigenaren (laptops, desktops, servers)
+1. **Nul extra software om te draaien (werkt nu al)**
+   - Een gecompileerde `.jnx`-binary heeft geen Jinx-runtime, geen Python en geen Docker nodig op de doelmachine. De hardware-eigenaar krijgt één kleine executable (~39–54 KB in onze benchmarks).
+2. **Automatische hardware-detectie (`jinx doctor`, gepland)**
+   - Eén commando dat laat zien wat de machine aankan (CPU-SIMD, Accelerate/OpenBLAS, Metal op Apple Silicon, CUDA op NVIDIA, Vulkan) en automatisch de snelste veilige backend kiest — zonder driver-uitzoekwerk.
+3. **Voorspelbaar geheugenbudget op bestaande hardware (werkt nu al)**
+   - Met expliciete `region`-blokken ligt het maximale geheugengebruik vast, zodat hardware-eigenaren precies weten of een workload veilig op hun eigen RAM/VRAM past.
+
+---
+
+### C. Stapsgewijs overstappad (4 treden)
+| Trede | Wat de gebruiker doet | Risico | Status |
+| --- | --- | --- | --- |
+| **1. Parallel testen** | Eén losse stap (bijv. MLP of datapijplijn) in `.jnx` naast bestaande code draaien en checksums vergelijken. | Nul | **Nu al mogelijk** (`benchmarks/` toont dit aan) |
+| **2. Inbedden als library** | `.jnx` bouwen als `.so`/`.dylib`/`.dll` + `.h` en aanroepen vanuit Python, C++ of Rust. | Laag | **Geplande adoptie-tooling** (`--shared`) |
+| **3. Zelfstandige binary** | Hele inference-pipeline in `.jnx` verschepen als 1 kleine native binary zonder Python/venv. | Laag | **Nu al mogelijk voor CPU**; GPU volgt in Fase 2C |
+| **4. Multi-hardware schalen** | Dezelfde `.jnx`-file draait op Linux/macOS/Windows CPU én Metal/CUDA/Vulkan GPU's. | Gecontroleerd | **Volgt na Fase 2A–2C** |
