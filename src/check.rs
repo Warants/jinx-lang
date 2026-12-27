@@ -179,13 +179,28 @@ impl Val { fn new(ty: Ty) -> Val { Val { ty, origin: None } } fn unknown() -> Va
 struct Binding { ty: Ty, mutable: bool, origin: Option<Origin>, scope_depth: usize, used: bool, span: Span }
 
 #[derive(Clone, Debug)]
-pub struct FnSig { pub kind: FnKind, pub generics: Vec<String>, pub params: Vec<(String, Ty)>, pub ret: Option<Ty>, pub wheres: Vec<(Poly, Poly)> }
+pub struct FnSig { pub kind: FnKind, pub generics: Vec<String>, pub params: Vec<(String, Ty)>, pub ret: Option<Ty>, pub wheres: Vec<(Poly, Poly)>, pub param_mut: Vec<bool> }
 
 #[derive(Clone, Debug)]
 struct StructInfo { generics: Vec<String>, fields: Vec<(String, bool, Ty)>, wheres: Vec<(Poly, Poly)> }
 
 #[derive(Clone, Debug)]
 struct RegionInfo { name: String, depth: usize, dev: Dev }
+
+/// Interprocedural summary of a function's `mut` parameters (region-escape via write-back).
+/// `writes[i]` = parameter indices j such that (part of) parameter j may be stored into `mut`
+/// parameter i. `local_region[i]` = true if `mut` parameter i may be overwritten with memory
+/// allocated in a region inside the callee, or with the value of a `mut` parameter that the
+/// callee itself overwrites with such memory.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct MutSummary { writes: Vec<Vec<usize>>, local_region: Vec<bool> }
+
+/// abstract sources of a value in the summary analysis
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SrcSet { params: Vec<usize>, local_region: bool }
+impl SrcSet {
+    fn union(&mut self, o: &SrcSet) { for p in &o.params { if !self.params.contains(p) { self.params.push(*p); } } self.local_region |= o.local_region; }
+}
 
 pub struct Checker {
     pub errors: Vec<Diag>,
@@ -208,6 +223,12 @@ pub struct Checker {
     module_dims: Vec<String>,
     /// > 0 while checking a divergent branch/loop body inside a kernel (if / for)
     divergent: usize,
+    /// kernel fn: a `return` was executed on a divergent path (inside if/else/for) before this point
+    divergent_return_seen: bool,
+    /// bodies of user functions (for the interprocedural mut-parameter escape summary)
+    fn_bodies: HashMap<String, FnDecl>,
+    /// function name -> summary of what its `mut` parameters may be overwritten with
+    summaries: HashMap<String, MutSummary>,
 }
 
 fn empty_checker() -> Checker {
@@ -216,12 +237,14 @@ fn empty_checker() -> Checker {
         scopes: Vec::new(), depth: 0, regions: Vec::new(), all_regions: Vec::new(), constraints: Vec::new(),
         ret: None, fn_name: String::new(), fn_kind: FnKind::Host, unsafe_depth: 0,
         generics_active: Vec::new(), module_dims: Vec::new(), divergent: 0,
+        divergent_return_seen: false, fn_bodies: HashMap::new(), summaries: HashMap::new(),
     }
 }
 
 pub fn check(m: &Module) -> Vec<Diag> {
     let mut c = empty_checker();
     c.collect(m);
+    c.compute_summaries();
     for it in &m.items {
         match it {
             Item::Fn(f) => c.check_fn(f),
@@ -254,7 +277,7 @@ impl Checker {
         }
         for it in &m.items {
             match it {
-                Item::Fn(f) => { let sig = self.sig(f); self.fns.insert(f.name.clone(), sig); }
+                Item::Fn(f) => { let sig = self.sig(f); self.fns.insert(f.name.clone(), sig); self.fn_bodies.insert(f.name.clone(), f.clone()); }
                 Item::Extern { fns, .. } => for f in fns { let sig = self.sig(f); self.fns.insert(f.name.clone(), sig); }
                 Item::Struct(s) => {
                     let saved = self.dims.clone();
@@ -292,7 +315,8 @@ impl Checker {
         let wheres = f.wheres.iter().map(|w| (self.poly(&w.lhs), self.poly(&w.rhs))).collect();
         self.dims = saved;
         self.generics_active = saved_g;
-        FnSig { kind: f.kind, generics: f.generics.clone(), params, ret, wheres }
+        let param_mut = f.params.iter().map(|p| p.mutable).collect();
+        FnSig { kind: f.kind, generics: f.generics.clone(), params, ret, wheres, param_mut }
     }
 
     // ----- dimension polynomials -----
@@ -375,6 +399,7 @@ impl Checker {
         let saved_g = self.generics_active.clone();
         self.generics_active.extend(f.generics.iter().cloned());
         self.divergent = 0;
+        self.divergent_return_seen = false;
         self.dims.extend(f.generics.iter().cloned());
         let saved_constraints = std::mem::take(&mut self.constraints);
         self.scopes.clear(); self.scopes.push(HashMap::new());
@@ -539,6 +564,7 @@ impl Checker {
                 self.divergent -= 1;
             }
             Stmt::Return { value, span } => {
+                if self.fn_kind == FnKind::Kernel && self.divergent > 0 { self.divergent_return_seen = true; }
                 if let Some(v) = value {
                     let mut vv = self.expr(v);
                     if let Some(ret) = self.ret.clone() { vv = self.adapt_literal(vv, &ret); }
@@ -810,6 +836,9 @@ impl Checker {
                     }
                     Ty::Scalar(Sc::Str) if name == "len" => Val::new(Ty::Scalar(Sc::Int("usize".into()))),
                     Ty::Scalar(Sc::Str) if name == "ptr" => Val::new(Ty::Scalar(Sc::Ptr)),
+                    Ty::Result { ok, .. } if name == "ok" => Val { ty: (**ok).clone(), origin: r.origin },
+                    Ty::Result { err, .. } if name == "err" => Val { ty: (**err).clone(), origin: r.origin },
+                    Ty::Result { .. } if name == "is_ok" => Val::new(Ty::Scalar(Sc::Bool)),
                     Ty::Scalar(Sc::Other(o)) if o == "id3" => Val::new(Ty::Scalar(Sc::Int("u32".into()))),
                     _ => Val::unknown(),
                 }
@@ -824,6 +853,13 @@ impl Checker {
                     for (l, r) in &si.wheres {
                         let (mut l, mut r) = (l.clone(), r.clone());
                         for (i, g) in si.generics.iter().enumerate() { if let Some(a) = args.get(i) { l = l.subst(g, a); r = r.subst(g, a); } }
+                        // same rule as at function call sites: constant sides that differ are an error
+                        let (nl, nr) = (self.norm(&l), self.norm(&r));
+                        if let (Some(a), Some(b)) = (nl.as_const(), nr.as_const()) {
+                            if a != b {
+                                self.err(e.span, format!("where constraint violated in struct literal '{}': {} == {} is false ({} != {})", name, l.show(), r.show(), a, b));
+                            }
+                        }
                         self.constraints.push((l, r));
                     }
                 }
@@ -913,7 +949,9 @@ impl Checker {
                 for a in args { argv.push((a.name.clone(), self.expr(&a.value), a.value.span)); }
                 let origin = argv.iter().find_map(|(_, v, _)| v.origin.clone());
                 let name = match &callee.kind { ExprKind::Ident(n) => n.clone(), _ => { let _ = self.expr(callee); String::new() } };
+                let arg_exprs: Vec<Arg> = args.clone();
                 let ty = self.call(&name, &argv, e.span);
+                self.check_mut_param_escape(&name, &arg_exprs, &argv, e.span);
                 Val { ty, origin }
             }
         }
@@ -927,6 +965,7 @@ impl Checker {
             "barrier" => {
                 if self.fn_kind != FnKind::Kernel { self.err(span, "'barrier()' is only allowed inside a 'kernel fn'"); }
                 else if self.divergent > 0 { self.err(span, "'barrier()' inside divergent control flow ('if'/'for'): every thread of the block must reach the barrier (uniform control flow required)"); }
+                else if self.divergent_return_seen { self.err(span, "'barrier()' after a divergent early 'return': threads that returned on a divergent path ('if'/'else'/'for') never reach this barrier, so the block can deadlock; guard the work with 'if' instead of returning before the barrier"); }
                 Ty::Void
             }
             "dot" => {
@@ -1024,6 +1063,37 @@ impl Checker {
             }
         }
         self.constraints = saved;
+    }
+
+
+    /// region escape through `mut` parameters: if the callee may overwrite its `mut` parameter i
+    /// with (part of) parameter j, and argument i is a mutable binding whose scope is shallower
+    /// than the region origin of argument j, the region memory would be stored into the outer
+    /// binding. Likewise if the callee stores its own region memory into `mut` parameter i.
+    fn check_mut_param_escape(&mut self, name: &str, args: &[Arg], argv: &[(Option<String>, Val, Span)], span: Span) {
+        let (Some(sig), Some(sum)) = (self.fns.get(name).cloned(), self.summaries.get(name).cloned()) else { return };
+        let pnames: Vec<String> = sig.params.iter().map(|(n, _)| n.clone()).collect();
+        let order = call_arg_order(args, &pnames);
+        for (pi, ai) in order.iter().enumerate() {
+            let Some(ai) = ai else { continue };
+            if !sig.param_mut.get(pi).copied().unwrap_or(false) { continue; }
+            let Some((root, _)) = root_ident(&args[*ai].value) else { continue };
+            let Some(b) = self.lookup(&root).cloned() else { continue };
+            if !b.mutable { continue; }
+            let pname = &pnames[pi];
+            if sum.local_region.get(pi).copied().unwrap_or(false) {
+                self.err(span, format!("region memory cannot escape: '{}' may store memory from a region inside '{}' into its mut parameter '{}', which writes back into '{}'", name, name, pname, root));
+            }
+            for pj in sum.writes.get(pi).into_iter().flatten() {
+                let Some(Some(aj)) = order.get(*pj) else { continue };
+                let Some((_, vj, _)) = argv.get(*aj) else { continue };
+                if let Some(o) = &vj.origin {
+                    if b.scope_depth < o.depth {
+                        self.err(span, format!("region memory from '{}' cannot escape: '{}' may store parameter '{}' into its mut parameter '{}', which writes back into '{}' in an outer scope (depth {}) than the region (depth {})", o.name, name, pnames[*pj], pname, root, b.scope_depth, o.depth));
+                    }
+                }
+            }
+        }
     }
 
     fn binary(&mut self, op: BinOp, l: &Ty, r: &Ty, span: Span) -> Ty {
@@ -1126,6 +1196,174 @@ impl Checker {
             }
         }
         Some(out)
+    }
+}
+
+
+// ---------------- interprocedural `mut` parameter summaries ----------------
+fn call_arg_order(args: &[Arg], params: &[String]) -> Vec<Option<usize>> {
+    // returns, for each parameter index, the argument index that supplies it
+    let mut map: Vec<Option<usize>> = vec![None; params.len()];
+    let mut next = 0;
+    for (ai, a) in args.iter().enumerate() {
+        match &a.name {
+            Some(n) => { if let Some(pi) = params.iter().position(|p| p == n) { map[pi] = Some(ai); } }
+            None => { if next < params.len() { map[next] = Some(ai); } next += 1; }
+        }
+    }
+    map
+}
+
+struct Summ<'a> {
+    fns: &'a HashMap<String, FnSig>,
+    summaries: &'a HashMap<String, MutSummary>,
+    structs: &'a HashMap<String, StructInfo>,
+    params: Vec<(String, bool)>,
+    regions: Vec<String>,
+    scopes: Vec<HashMap<String, SrcSet>>,
+    out: MutSummary,
+}
+
+impl<'a> Summ<'a> {
+    fn lookup(&self, n: &str) -> Option<SrcSet> { self.scopes.iter().rev().find_map(|s| s.get(n).cloned()) }
+    fn set(&mut self, n: &str, v: SrcSet) { for sc in self.scopes.iter_mut().rev() { if sc.contains_key(n) { sc.insert(n.to_string(), v); return; } } }
+
+    fn block(&mut self, b: &Block) {
+        self.scopes.push(HashMap::new());
+        for s in &b.stmts { self.stmt(s); }
+        self.scopes.pop();
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Let { name, init, .. } => {
+                let v = self.expr(init);
+                self.scopes.last_mut().unwrap().insert(name.clone(), v);
+            }
+            Stmt::Assign { target, value, .. } => {
+                let v = self.expr(value);
+                if let Some((root, _)) = root_ident(target) {
+                    if let Some(pi) = self.params.iter().position(|(n, m)| *m && *n == root) {
+                        for p in &v.params { if !self.out.writes[pi].contains(p) { self.out.writes[pi].push(*p); } }
+                        if v.local_region { self.out.local_region[pi] = true; }
+                    }
+                    // rebinding: the target now holds the sources of the value (conservative for
+                    // element/field writes, which only overwrite part of it)
+                    let mut cur = self.lookup(&root).unwrap_or_default();
+                    cur.union(&v);
+                    self.set(&root, cur);
+                }
+                let _ = self.expr(target);
+            }
+            Stmt::Region { name, size, body, .. } => {
+                let _ = self.expr(size);
+                self.regions.push(name.clone());
+                self.scopes.push(HashMap::new());
+                for s in &body.stmts { self.stmt(s); }
+                self.scopes.pop();
+                self.regions.pop();
+            }
+            Stmt::For { var, iter, body, .. } => {
+                let _ = self.expr(iter);
+                self.scopes.push(HashMap::new());
+                self.scopes.last_mut().unwrap().insert(var.clone(), SrcSet::default());
+                for s in &body.stmts { self.stmt(s); }
+                self.scopes.pop();
+            }
+            Stmt::If { cond, then, els, .. } => { let _ = self.expr(cond); self.block(then); if let Some(e) = els { self.stmt(e); } }
+            Stmt::Return { value, .. } => { if let Some(v) = value { let _ = self.expr(v); } }
+            Stmt::Unsafe { body, .. } | Stmt::Block(body) => self.block(body),
+            Stmt::Shared { .. } => {}
+            Stmt::Expr(e) => { let _ = self.expr(e); }
+        }
+    }
+
+    /// sources of an expression; also applies write-back effects of calls on `mut` arguments
+    fn expr(&mut self, e: &Expr) -> SrcSet {
+        let mut out = SrcSet::default();
+        match &e.kind {
+            ExprKind::Ident(n) => { if let Some(s) = self.lookup(n) { out.union(&s); } }
+            ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Try(expr) => out.union(&self.expr(expr)),
+            ExprKind::Binary { lhs, rhs, .. } => { out.union(&self.expr(lhs)); out.union(&self.expr(rhs)); }
+            ExprKind::Range { start, end } => { let _ = self.expr(start); let _ = self.expr(end); }
+            ExprKind::Array(xs) => { for x in xs { out.union(&self.expr(x)); } }
+            ExprKind::Index { recv, indices } => { out.union(&self.expr(recv)); for i in indices { let _ = self.expr(i); } }
+            ExprKind::Field { recv, .. } => out.union(&self.expr(recv)),
+            ExprKind::StructLit { fields, .. } => { for (_, f) in fields { out.union(&self.expr(f)); } }
+            ExprKind::Unsafe(b) => { self.block(b); }
+            ExprKind::Method { recv, args, .. } => {
+                let r = self.expr(recv);
+                if let ExprKind::Ident(n) = &recv.kind { if self.regions.contains(n) { out.local_region = true; } }
+                let _ = r;
+                for a in args { out.union(&self.expr(&a.value)); }
+            }
+            ExprKind::Call { callee, args, .. } => {
+                let vals: Vec<SrcSet> = args.iter().map(|a| self.expr(&a.value)).collect();
+                for v in &vals { out.union(v); }
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    if let (Some(sig), Some(sum)) = (self.fns.get(fname), self.summaries.get(fname)) {
+                        let pnames: Vec<String> = sig.params.iter().map(|(n, _)| n.clone()).collect();
+                        let order = call_arg_order(args, &pnames);
+                        for (pi, ai) in order.iter().enumerate() {
+                            let Some(ai) = ai else { continue };
+                            if !sig.param_mut.get(pi).copied().unwrap_or(false) { continue; }
+                            let Some((root, _)) = root_ident(&args[*ai].value) else { continue };
+                            if !matches!(args[*ai].value.kind, ExprKind::Ident(_)) { continue; }
+                            let mut incoming = SrcSet::default();
+                            for pj in sum.writes.get(pi).into_iter().flatten() {
+                                if let Some(Some(aj)) = order.get(*pj) { incoming.union(&vals[*aj]); }
+                            }
+                            if sum.local_region.get(pi).copied().unwrap_or(false) { incoming.local_region = true; }
+                            if let Some(mine) = self.params.iter().position(|(n, m)| *m && *n == root) {
+                                for p in &incoming.params { if !self.out.writes[mine].contains(p) { self.out.writes[mine].push(*p); } }
+                                if incoming.local_region { self.out.local_region[mine] = true; }
+                            }
+                            if let Some(mut cur) = self.lookup(&root) { cur.union(&incoming); self.set(&root, cur); }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+}
+
+impl Checker {
+    fn compute_summaries(&mut self) {
+        let names: Vec<String> = self.fn_bodies.keys().cloned().collect();
+        for n in &names {
+            let k = self.fn_bodies[n].params.len();
+            self.summaries.insert(n.clone(), MutSummary { writes: vec![Vec::new(); k], local_region: vec![false; k] });
+        }
+        for _ in 0..(names.len() + 2) {
+            let mut changed = false;
+            for n in &names {
+                let f = self.fn_bodies[n].clone();
+                let mut sm = Summ {
+                    fns: &self.fns, summaries: &self.summaries, structs: &self.structs,
+                    params: f.params.iter().map(|p| (p.name.clone(), p.mutable)).collect(),
+                    regions: Vec::new(), scopes: vec![HashMap::new()],
+                    out: MutSummary { writes: vec![Vec::new(); f.params.len()], local_region: vec![false; f.params.len()] },
+                };
+                let _ = sm.structs;
+                for (i, p) in f.params.iter().enumerate() {
+                    sm.scopes[0].insert(p.name.clone(), SrcSet { params: vec![i], local_region: false });
+                }
+                if let Some(b) = &f.body { for s in &b.stmts { sm.stmt(s); } }
+                let mut res = sm.out;
+                for w in &mut res.writes { w.sort(); }
+                let old = self.summaries.get(n).cloned().unwrap_or_default();
+                // merge monotonically
+                let mut merged = old.clone();
+                for (i, w) in res.writes.iter().enumerate() { for p in w { if !merged.writes[i].contains(p) { merged.writes[i].push(*p); } } }
+                for (i, l) in res.local_region.iter().enumerate() { if *l { merged.local_region[i] = true; } }
+                for w in &mut merged.writes { w.sort(); }
+                if merged != old { changed = true; }
+                self.summaries.insert(n.clone(), merged);
+            }
+            if !changed { break; }
+        }
     }
 }
 

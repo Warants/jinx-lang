@@ -23,13 +23,19 @@ pub struct CGen {
     /// open regions: Jinx region name -> emitted C name
     regions: Vec<(String, String)>,
     structs: Vec<(String, Vec<(String, Ty)>)>,
+    /// result types used in the module: (C name, ok type, err type)
+    results: Vec<(String, Ty, Ty)>,
+    /// expected type of the expression currently being generated (context for ok()/err())
+    expect: Vec<Ty>,
+    fn_ret: Option<Ty>,
+    sigs: HashMap<String, Vec<Ty>>,
     externs: Vec<String>,
     dims: Vec<String>,
     uid: usize,
 }
 
 pub fn generate(m: &IrModule) -> Result<String, Vec<String>> {
-    let mut g = CGen { out: String::new(), errors: Vec::new(), tmp: 0, pre: Vec::new(), names: Vec::new(), live: Vec::new(), regions: Vec::new(), structs: m.struct_defs.clone(), externs: m.extern_defs.iter().map(|e| e.name.clone()).collect(), dims: m.dims.iter().map(|(n, _)| n.clone()).collect(), uid: 0 };
+    let mut g = CGen { out: String::new(), errors: Vec::new(), tmp: 0, pre: Vec::new(), names: Vec::new(), live: Vec::new(), regions: Vec::new(), structs: m.struct_defs.clone(), results: Vec::new(), expect: Vec::new(), fn_ret: None, sigs: HashMap::new(), externs: m.extern_defs.iter().map(|e| e.name.clone()).collect(), dims: m.dims.iter().map(|(n, _)| n.clone()).collect(), uid: 0 };
     g.module(m);
     if g.errors.is_empty() { Ok(g.out) } else { Err(g.errors) }
 }
@@ -47,12 +53,42 @@ fn c_scalar(s: &Sc) -> &'static str {
     }
 }
 
+/// short C identifier fragment for a type (used in generated result struct names)
+fn type_tag(t: &Ty) -> String {
+    match t {
+        Ty::Scalar(s) => match s {
+            Sc::Int(n) | Sc::Float(n) | Sc::Other(n) => n.clone(),
+            Sc::Bool => "bool".into(),
+            Sc::Str => "str".into(),
+            Sc::Bytes => "bytes".into(),
+            Sc::Ptr => "ptr".into(),
+            Sc::IntLit => "i64".into(),
+            Sc::FloatLit => "f32".into(),
+            Sc::Dim | Sc::Size => "i64".into(),
+        },
+        Ty::Tensor { .. } | Ty::Array { .. } => "tensor".into(),
+        Ty::Struct { name, .. } => format!("s_{}", name),
+        Ty::Result { ok, err } => format!("res_{}_{}", type_tag(ok), type_tag(err)),
+        Ty::Region(_) => "region".into(),
+        Ty::Void => "void".into(),
+        Ty::Unknown => "unknown".into(),
+    }
+}
+
+/// C struct name of a result<T, E>. An unknown side (e.g. the error type of ok(x) before
+/// context is known) defaults to str for the error side and usize for the ok side.
+fn result_c_name(ok: &Ty, err: &Ty) -> String {
+    let e = if matches!(err, Ty::Unknown) { "str".to_string() } else { type_tag(err) };
+    let o = if matches!(ok, Ty::Unknown) { "usize".to_string() } else { type_tag(ok) };
+    format!("jx_res_{}_{}", o, e)
+}
+
 fn c_type(t: &Ty) -> String {
     match t {
         Ty::Scalar(s) => c_scalar(s).to_string(),
         Ty::Tensor { dtype, .. } => format!("jx_tensor /* {} */", dtype),
         Ty::Array { .. } => "jx_tensor".into(),
-        Ty::Result { .. } => "jx_result".into(),
+        Ty::Result { ok, err } => result_c_name(ok, err),
         Ty::Struct { name, .. } => format!("jx_s_{}", name),
         _ => "int64_t".into(),
     }
@@ -62,6 +98,16 @@ fn c_type(t: &Ty) -> String {
 /// `long` or `long long` depending on the platform, while libc functions such as llabs are declared
 /// with `long long`. `long long` is ABI-identical to int64_t everywhere Jinx targets, and matches
 /// the declarations in <stdlib.h>, so prototypes never conflict.
+/// extern "C" parameters: Jinx str and *const u8 are passed as const char *, which is what
+/// libc string functions (strlen, strcmp, ...) declare, so prototypes never conflict with the
+/// standard headers and calls never trigger -Wpointer-sign.
+fn c_extern_param(t: &Ty) -> String {
+    match t {
+        Ty::Scalar(Sc::Str) | Ty::Scalar(Sc::Ptr) => "const char *".into(),
+        _ => c_extern_type(t),
+    }
+}
+
 fn c_extern_type(t: &Ty) -> String {
     match t {
         Ty::Scalar(Sc::Int(n)) if n == "i64" => "long long".into(),
@@ -124,11 +170,16 @@ impl CGen {
         self.out.push_str(RUNTIME);
         for (n, v) in &m.dims { if let Some(v) = v { if !Self::uses_ident(m, n) { continue; } self.out.push_str(&format!("static const int64_t jxu_{} = {};\n", n, v)); } }
         self.out.push('\n');
+        self.collect_results(m);
+        for f in &m.funcs { self.sigs.insert(f.name.clone(), f.params.iter().map(|(_, t)| t.clone()).collect()); }
+        for e in &m.extern_defs { self.sigs.insert(e.name.clone(), e.params.iter().map(|(_, t)| t.clone()).collect()); }
         self.emit_structs();
+        self.emit_results();
         // extern "C" prototypes with their real symbol names (no prefix)
         for e in &m.extern_defs {
             let ret = match &e.ret { Some(t) => c_extern_type(t), None => "void".into() };
-            let params = if e.params.is_empty() { "void".to_string() } else { e.params.iter().map(|(_, t)| c_extern_type(t)).collect::<Vec<_>>().join(", ") };
+            let params = if e.params.is_empty() { "void".to_string() } else { e.params.iter().map(|(_, t)| c_extern_param(t)).collect::<Vec<_>>().join(", ") };
+            let ret = match &e.ret { Some(Ty::Scalar(Sc::Str)) | Some(Ty::Scalar(Sc::Ptr)) => "const char *".to_string(), _ => ret };
             self.out.push_str(&format!("extern {} {}({});\n", ret, e.name, params));
         }
         for f in &m.funcs {
@@ -138,10 +189,35 @@ impl CGen {
         for f in &m.funcs {
             if f.kind == FnKind::Kernel { self.out.push_str(&format!("/* kernel fn {} is not emitted by the v0.1 CPU backend */\n", f.name)); continue; }
             self.names.clear(); self.live.clear(); self.regions.clear();
+            self.fn_ret = f.ret.clone();
             self.names.push(HashMap::new()); self.live.push(Vec::new());
             for (n, t) in &f.params { self.bind(n, t); }
             self.out.push_str(&format!("\n{} {{\n", self.signature(f)));
             self.out.push_str("    jx_heap_push();\n");
+            // generic dimension parameters used as runtime values (e.g. HeadDim as f16) are
+            // recovered from the shape of a tensor parameter whose declared shape names them
+            for g in &f.generics {
+                if m.dims.iter().any(|(d, v)| d == g && v.is_some()) { continue; }
+                let mut found: Option<String> = None;
+                for (pn, pt) in &f.params {
+                    if let Ty::Tensor { shape, .. } = pt {
+                        for (ax, d) in shape.iter().enumerate() {
+                            if d.terms.len() == 1 {
+                                if let Some((mono, c)) = d.terms.iter().next() {
+                                    if mono.len() == 1 && mono[0].0 == *g && mono[0].1 == 1 && *c == 1 {
+                                        let pc = self.lookup_name(pn).unwrap();
+                                        found = Some(format!("({}.rank > {} ? {}.shape[{}] : (int64_t){}.len)", pc, ax, pc, ax, pc));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if found.is_some() { break; }
+                }
+                if let Some(e) = found {
+                    self.out.push_str(&format!("    const int64_t jxu_{} = {}; (void)jxu_{};\n", g, e, g));
+                }
+            }
             // parameters may be unused in the Jinx source; keep generated C free of -Wunused-parameter
             for (n, _) in &f.params { let c = self.lookup_name(n).unwrap(); self.out.push_str(&format!("    (void){};\n", c)); }
             let body = self.stmts(&f.body, 1);
@@ -211,7 +287,7 @@ impl CGen {
                 IrExprKind::Index { recv, indices } => in_expr(recv, n) || indices.iter().any(|a| in_expr(a, n)),
                 IrExprKind::Array(xs) => xs.iter().any(|a| in_expr(a, n)),
                 IrExprKind::StructLit { fields, .. } => fields.iter().any(|(_, a)| in_expr(a, n)),
-                IrExprKind::RegionAlloc { shape, .. } => shape.iter().any(|s| s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|t| t == n)),
+                IrExprKind::RegionAlloc { shape, args, .. } => shape.iter().any(|s| s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|t| t == n)) || args.iter().any(|a| in_expr(a, n)),
                 IrExprKind::Unsafe(b) => in_stmts(b, n),
                 _ => false,
             }
@@ -232,6 +308,73 @@ impl CGen {
         m.funcs.iter().any(|f| in_stmts(&f.body, n))
     }
 
+    fn note_result(&mut self, t: &Ty) {
+        match t {
+            Ty::Result { ok, err } => {
+                self.note_result(ok);
+                self.note_result(err);
+                let mut ok = (**ok).clone();
+                let mut err = (**err).clone();
+                if matches!(err, Ty::Unknown) { err = Ty::Scalar(Sc::Str); }
+                if matches!(ok, Ty::Unknown) { ok = Ty::Scalar(Sc::Int("usize".into())); }
+                let n = result_c_name(&ok, &err);
+                if !self.results.iter().any(|(x, _, _)| *x == n) { self.results.push((n, ok, err)); }
+            }
+            Ty::Struct { name, .. } => {
+                if let Some((_, fs)) = self.structs.iter().find(|(n, _)| n == name).cloned() { for (_, ft) in fs { self.note_result(&ft); } }
+            }
+            _ => {}
+        }
+    }
+    fn collect_results(&mut self, m: &IrModule) {
+        fn in_expr(g: &mut CGen, e: &IrExpr) {
+            g.note_result(&e.ty);
+            match &e.kind {
+                IrExprKind::Unary(_, x) | IrExprKind::Try(x) | IrExprKind::Cast { value: x, .. } | IrExprKind::DeviceTransfer { value: x, .. } => in_expr(g, x),
+                IrExprKind::Binary(_, a, b) | IrExprKind::Range(a, b) => { in_expr(g, a); in_expr(g, b); }
+                IrExprKind::Call { args, .. } => args.iter().for_each(|a| in_expr(g, a)),
+                IrExprKind::Builtin { args, .. } => args.iter().for_each(|(_, a)| in_expr(g, a)),
+                IrExprKind::Method { recv, args, .. } => { in_expr(g, recv); args.iter().for_each(|a| in_expr(g, a)); }
+                IrExprKind::Field { recv, .. } => in_expr(g, recv),
+                IrExprKind::Index { recv, indices } => { in_expr(g, recv); indices.iter().for_each(|a| in_expr(g, a)); }
+                IrExprKind::Array(xs) => xs.iter().for_each(|a| in_expr(g, a)),
+                IrExprKind::StructLit { fields, .. } => fields.iter().for_each(|(_, a)| in_expr(g, a)),
+                IrExprKind::RegionAlloc { args, .. } => args.iter().for_each(|a| in_expr(g, a)),
+                IrExprKind::Unsafe(b) => in_stmts(g, b),
+                _ => {}
+            }
+        }
+        fn in_stmts(g: &mut CGen, ss: &[IrStmt]) {
+            for s in ss {
+                match s {
+                    IrStmt::Let { ty, value, .. } => { g.note_result(ty); in_expr(g, value); }
+                    IrStmt::Assign { target, value, .. } => { in_expr(g, target); in_expr(g, value); }
+                    IrStmt::RegionEnter { size, .. } => in_expr(g, size),
+                    IrStmt::FusedKernel { body, .. } | IrStmt::Unsafe(body) | IrStmt::Block(body) => in_stmts(g, body),
+                    IrStmt::For { iter, body, .. } => { in_expr(g, iter); in_stmts(g, body); }
+                    IrStmt::If { cond, then, els } => { in_expr(g, cond); in_stmts(g, then); in_stmts(g, els); }
+                    IrStmt::Return(v) => { if let Some(v) = v { in_expr(g, v); } }
+                    IrStmt::Expr(e) => in_expr(g, e),
+                    _ => {}
+                }
+            }
+        }
+        for (_, fs) in m.struct_defs.clone() { for (_, t) in fs { self.note_result(&t); } }
+        for e in &m.extern_defs { for (_, t) in &e.params { self.note_result(t); } if let Some(t) = &e.ret { self.note_result(t); } }
+        for f in &m.funcs {
+            for (_, t) in &f.params { self.note_result(t); }
+            if let Some(t) = &f.ret { self.note_result(t); }
+            in_stmts(self, &f.body);
+        }
+    }
+    fn emit_results(&mut self) {
+        let rs = self.results.clone();
+        for (n, ok, err) in rs {
+            let okt = if matches!(ok, Ty::Void) { "char".to_string() } else { c_type(&ok) };
+            self.out.push_str(&format!("typedef struct {{ bool is_ok; {} ok; {} err; }} {};\n", okt, c_type(&err), n));
+        }
+    }
+
     fn signature(&self, f: &IrFunc) -> String {
         let ret = match &f.ret { Some(t) => c_type(t), None => "void".into() };
         let params = if f.params.is_empty() { "void".to_string() } else { f.params.iter().map(|(n, t)| format!("{} {}", c_type(t), self.lookup_name(n).unwrap_or_else(|| format!("jxu_{}", n)))).collect::<Vec<_>>().join(", ") };
@@ -245,6 +388,16 @@ impl CGen {
             Ty::Struct { name, .. } => {
                 if let Some((_, fields)) = self.structs.iter().find(|(n, _)| n == name) {
                     for (f, ft) in fields { self.roots_of(&format!("{}.jxu_{}", base, f), ft, out); }
+                }
+            }
+            Ty::Result { ok, err } => {
+                let n = result_c_name(ok, err);
+                if let Some((_, o, e)) = self.results.iter().find(|(x, _, _)| *x == n).cloned() {
+                    self.roots_of(&format!("{}.ok", base), &o, out);
+                    self.roots_of(&format!("{}.err", base), &e, out);
+                } else {
+                    self.roots_of(&format!("{}.ok", base), ok, out);
+                    self.roots_of(&format!("{}.err", base), err, out);
                 }
             }
             _ => {}
@@ -284,7 +437,9 @@ impl CGen {
         let pad = "    ".repeat(d);
         match s {
             IrStmt::Let { name, ty, value } => {
+                self.expect.push(ty.clone());
                 let v = self.expr(value);
+                self.expect.pop();
                 self.flush_pre(d, o);
                 let c = self.bind(name, ty);
                 o.push_str(&format!("{}{} {} = {};\n", pad, c_type(ty), c, v));
@@ -292,9 +447,29 @@ impl CGen {
             IrStmt::Assign { target, op, value } => {
                 if let IrExprKind::Index { recv, indices } = &target.kind {
                     // fix 1: bounds-checked element assignment
-                    if indices.len() != 1 { self.errors.push("multi-dimensional indexing is not supported by the v0.1 C backend".into()); }
                     let r = self.expr(recv);
                     let i = indices.first().map(|x| self.expr(x)).unwrap_or_else(|| "0".into());
+                    if indices.len() > 1 && matches!(target.ty, Ty::Scalar(_)) {
+                        let ix: Vec<String> = indices.iter().map(|x| format!("(int64_t)({})", self.expr(x))).collect();
+                        let arr = format!("(const int64_t[]){{ {} }}", ix.join(", "));
+                        let v = self.expr(value);
+                        self.flush_pre(d, o);
+                        let fl = is_float_ty(&target.ty) || is_float_ty(&value.ty);
+                        let set = if fl { "jx_tensor_setn_f64" } else { "jx_tensor_setn_i64" };
+                        let get = if fl { "jx_tensor_getn_f64" } else { "jx_tensor_getn_i64" };
+                        match op {
+                            None => o.push_str(&format!("{}{}({}, {}, {}, {});\n", pad, set, r, arr, ix.len(), v)),
+                            Some(op) => {
+                                let cur = format!("{}({}, {}, {})", get, r, arr, ix.len());
+                                let rhs = self.scalar_binop(*op, &cur, &v, &target.ty, &value.ty);
+                                o.push_str(&format!("{}{}({}, {}, {}, {});\n", pad, set, r, arr, ix.len(), rhs));
+                            }
+                        }
+                        let roots = self.live_roots();
+                        o.push_str(&format!("{}{}\n", pad, Self::sweep_stmt(&roots)));
+                        return;
+                    }
+                    if indices.len() != 1 { self.errors.push("multi-dimensional indexing is not supported by the v0.1 C backend".into()); }
                     let v = self.expr(value);
                     self.flush_pre(d, o);
                     let fl = is_float_ty(&target.ty) || is_float_ty(&value.ty);
@@ -344,13 +519,14 @@ impl CGen {
                 self.flush_pre(d, o);
                 self.push_scope();
                 let c = self.bind(var, &Ty::Scalar(Sc::Int("i64".into())));
-                o.push_str(&format!("{}for (int64_t {} = {}; {} < {}; {}++) {{\n", pad, c, a, c, b, c));
+                o.push_str(&format!("{}for (int64_t {} = (int64_t)({}); {} < (int64_t)({}); {}++) {{\n", pad, c, a, c, b, c));
                 self.push_scope(); // body locals die at the end of each iteration
                 let bb = self.stmts(body, d + 1);
                 o.push_str(&bb);
                 self.pop_scope();
                 let outer = self.live_roots();
                 o.push_str(&format!("{}    {}\n{}}}\n", pad, Self::sweep_stmt(&outer), pad));
+                self.pop_scope(); // loop variable scope
             }
             IrStmt::If { cond, then, els } => {
                 let c = self.expr(cond);
@@ -365,7 +541,26 @@ impl CGen {
                 o.push('\n');
             }
             IrStmt::Return(v) => {
-                let e = v.as_ref().map(|v| (self.expr(v), v.ty.clone()));
+                if let Some(r) = self.fn_ret.clone() { self.expect.push(r); }
+                let e = v.as_ref().map(|v| {
+                    let c = self.expr(v);
+                    // a result literal (ok/err) has one unknown side; use the declared return type
+                    let ty = match (&self.fn_ret, &v.ty) {
+                        (Some(r @ Ty::Result { .. }), Ty::Result { .. }) => r.clone(),
+                        _ => v.ty.clone(),
+                    };
+                    // error propagation with ? returns the callee's result from a function whose
+                    // result type may differ in the ok payload: rebuild it with the same error
+                    let c = match (&self.fn_ret, &v.ty) {
+                        (Some(r @ Ty::Result { err: re, .. }), Ty::Result { ok, err }) if result_c_name(ok, err) != c_type(r) && !matches!(v.kind, IrExprKind::Builtin { .. }) => {
+                            let _ = re;
+                            format!("({}){{ .is_ok = false, .err = ({}).err }}", c_type(r), c)
+                        }
+                        _ => c,
+                    };
+                    (c, ty)
+                });
+                if self.fn_ret.is_some() { self.expect.pop(); }
                 self.flush_pre(d, o);
                 match e {
                     Some((e, ty)) => {
@@ -430,6 +625,22 @@ impl CGen {
         out
     }
 
+    /// result type for ok()/err(): prefer the expected type from context when the expression's
+    /// own type has an unknown side
+    fn result_context(&self, own: &Ty) -> Ty {
+        let complete = |t: &Ty| matches!(t, Ty::Result { ok, err } if !matches!(**ok, Ty::Unknown) && !matches!(**err, Ty::Unknown));
+        if complete(own) { return own.clone(); }
+        if let Some(x) = self.expect.iter().rev().find(|t| matches!(t, Ty::Result { .. })) {
+            if complete(x) { return x.clone(); }
+            if let (Ty::Result { ok: a, err: b }, Ty::Result { ok: c, err: d }) = (own, x) {
+                let ok = if matches!(**a, Ty::Unknown) { c.clone() } else { a.clone() };
+                let err = if matches!(**b, Ty::Unknown) { d.clone() } else { b.clone() };
+                return Ty::Result { ok, err };
+            }
+        }
+        own.clone()
+    }
+
     fn expr(&mut self, e: &IrExpr) -> String {
         match &e.kind {
             IrExprKind::Int(n) => format!("{}", n),
@@ -468,7 +679,15 @@ impl CGen {
             }
             IrExprKind::Call { name, args } => {
                 let a: Vec<String> = args.iter().map(|x| self.expr(x)).collect();
-                if self.externs.iter().any(|x| x == name) { format!("{}({})", name, a.join(", ")) }
+                if self.externs.iter().any(|x| x == name) {
+                    let ptys = self.sigs.get(name).cloned().unwrap_or_default();
+                    let a: Vec<String> = a.into_iter().enumerate().map(|(i, v)| match (ptys.get(i), args.get(i).map(|x| &x.ty)) {
+                        (Some(Ty::Scalar(Sc::Str)), _) => format!("(const char *)({}).ptr", v),
+                        (Some(Ty::Scalar(Sc::Ptr)), _) => format!("(const char *)({})", v),
+                        _ => v,
+                    }).collect();
+                    format!("{}({})", name, a.join(", "))
+                }
                 else { format!("jxu_{}({})", name, a.join(", ")) }
             }
             IrExprKind::Builtin { name, args } => {
@@ -495,8 +714,20 @@ impl CGen {
                         let dt = elem_dtype(&args[0].1.ty);
                         if crate::check::is_float_ty(&dt) || dt == "{float}" { format!("jx_dot_f({}, {})", a[0], a[1]) } else { format!("jx_dot_i({}, {})", a[0], a[1]) }
                     }
-                    "ok" => format!("jx_ok_usize({})", a[0]),
-                    "err" => format!("jx_err_str({})", a[0]),
+                    "ok" | "err" => {
+                        let rt = self.result_context(&e.ty);
+                        let n = match &rt { Ty::Result { ok, err } => result_c_name(ok, err), _ => "jx_res_usize_str".into() };
+                        if name == "ok" { format!("({}){{ .is_ok = true, .ok = {} }}", n, a[0]) }
+                        else { format!("({}){{ .is_ok = false, .err = {} }}", n, a[0]) }
+                    }
+                    "silu" => format!("jx_silu({})", a[0]),
+                    "causal_mask" => format!("jx_causal_mask({})", a[0]),
+                    "softmax" => {
+                        let axis = args.iter().find(|(n, _)| n.as_deref() == Some("axis")).map(|(_, x)| x)
+                            .or_else(|| args.get(1).map(|(_, x)| x));
+                        let ax = axis.map(|x| self.expr(x)).unwrap_or_else(|| "-1".into());
+                        format!("jx_softmax({}, (int64_t)({}))", a[0], ax)
+                    }
                     "sqrt" => format!("sqrt({})", a[0]),
                     other => { self.errors.push(format!("builtin '{}' is not supported by the v0.1 C backend", other)); "0".into() }
                 }
@@ -527,6 +758,14 @@ impl CGen {
                         Ty::Scalar(_) => format!("jx_tensor_get_i64({}, {})", r, i),
                         _ => { self.errors.push("partial indexing (rank > 1) is not supported by the v0.1 C backend".into()); r }
                     }
+                } else if !indices.is_empty() && is_tensor(&recv.ty) && matches!(e.ty, Ty::Scalar(_)) {
+                    let ix: Vec<String> = indices.iter().map(|x| format!("(int64_t)({})", self.expr(x))).collect();
+                    let arr = format!("(const int64_t[]){{ {} }}", ix.join(", "));
+                    match &e.ty {
+                        Ty::Scalar(Sc::Bool) => format!("jx_tensor_getn_bool({}, {}, {})", r, arr, ix.len()),
+                        t if is_float_ty(t) => if matches!(t, Ty::Scalar(Sc::Float(n)) if n == "f64") { format!("jx_tensor_getn_f64({}, {}, {})", r, arr, ix.len()) } else { format!("jx_tensor_getn_f32({}, {}, {})", r, arr, ix.len()) },
+                        _ => format!("jx_tensor_getn_i64({}, {}, {})", r, arr, ix.len()),
+                    }
                 } else { self.errors.push("multi-dimensional indexing is not supported by the v0.1 C backend".into()); r }
             }
             IrExprKind::Cast { value, to } => {
@@ -534,7 +773,7 @@ impl CGen {
                 let ct = match to.as_str() { "f64" => "double", "f32" | "f16" | "bf16" | "fp8" => "float", "usize" => "size_t", "i32" => "int32_t", "i64" => "int64_t", "u32" => "uint32_t", "u8" => "uint8_t", "bool" => "bool", _ => "int64_t" };
                 format!("(({})({}))", ct, v)
             }
-            IrExprKind::Try(x) => { let v = self.expr(x); format!("jx_try({})", v) }
+            IrExprKind::Try(x) => { let v = self.expr(x); format!("jx_try_fail({}.is_ok)", v) }
             IrExprKind::Array(xs) => {
                 let vals: Vec<String> = xs.iter().map(|x| self.expr(x)).collect();
                 self.tmp += 1;
@@ -550,11 +789,31 @@ impl CGen {
                 let fs: Vec<String> = fields.iter().map(|(n, v)| format!(".jxu_{} = {}", n, self.expr(v))).collect();
                 format!("(jx_s_{}){{{}}}", name, fs.join(", "))
             }
-            IrExprKind::RegionAlloc { region, method, dtype, shape } => {
-                let n = if shape.len() == 1 { self.shape_expr(&shape[0]) } else { self.errors.push("region allocation of rank != 1 is not supported by the v0.1 C backend".into()); "0".into() };
-                let mode = match method.as_str() { "zeros" => 0, "ones" => 1, "empty" | "alloc" => 2, other => { self.errors.push(format!("region method '{}' is not supported by the v0.1 C backend", other)); 0 } };
+            IrExprKind::RegionAlloc { region, method, dtype, shape, args } => {
                 let rc = self.region_cname(region);
-                format!("jx_region_alloc(&{}, {}, {}, {})", rc, n, dtype_code(dtype), mode)
+                if method == "format" {
+                    let fmt = args.first().map(|a| self.expr(a)).unwrap_or_else(|| { self.errors.push("region format without format string".into()); "jx_str_lit(\"\")".into() });
+                    let mut fa = Vec::new();
+                    for a in args.iter().skip(1) {
+                        let v = self.expr(a);
+                        fa.push(match &a.ty {
+                            Ty::Scalar(Sc::Str) => format!("(jx_fmt_arg){{ 3, 0, 0, 0.0, {} }}", v),
+                            Ty::Scalar(Sc::Bool) => format!("(jx_fmt_arg){{ 4, ({}) ? 1 : 0, 0, 0.0, {{ NULL, 0 }} }}", v),
+                            t if is_float_ty(t) => format!("(jx_fmt_arg){{ 2, 0, 0, (double)({}), {{ NULL, 0 }} }}", v),
+                            t if scalar_is_unsigned(t) => format!("(jx_fmt_arg){{ 1, 0, (uint64_t)({}), 0.0, {{ NULL, 0 }} }}", v),
+                            Ty::Scalar(sc) if matches!(sc, Sc::Int(_) | Sc::IntLit | Sc::Dim | Sc::Size) => format!("(jx_fmt_arg){{ 0, (int64_t)({}), 0, 0.0, {{ NULL, 0 }} }}", v),
+                            other => { self.errors.push(format!("format argument of type {} is not supported by the v0.1 C backend", other.show())); "0".into() }
+                        });
+                    }
+                    let arr = if fa.is_empty() { "NULL".to_string() } else { format!("(const jx_fmt_arg[]){{ {} }}", fa.join(", ")) };
+                    return format!("jx_region_format(&{}, {}, {}, {})", rc, fmt, arr, fa.len());
+                }
+                let mode = match method.as_str() { "zeros" => 0, "ones" => 1, "empty" | "alloc" => 2, other => { self.errors.push(format!("region method '{}' is not supported by the v0.1 C backend", other)); 0 } };
+                if shape.is_empty() { self.errors.push("region allocation without a shape is not supported by the v0.1 C backend".into()); }
+                if shape.len() > 8 { self.errors.push("region allocation with rank > 8 is not supported by the v0.1 C backend".into()); }
+                let dims: Vec<String> = shape.iter().map(|d| format!("(int64_t)({})", self.shape_expr(d))).collect();
+                let dims = if dims.is_empty() { "1".to_string() } else { dims.join(", ") };
+                format!("jx_region_alloc_nd(&{}, (const int64_t[]){{ {} }}, {}, {}, {})", rc, dims, shape.len().max(1), dtype_code(dtype), mode)
             }
             IrExprKind::Unsafe(b) => {
                 let mut last = "0".to_string();

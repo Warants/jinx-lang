@@ -17,7 +17,7 @@ pub struct IrModule { pub name: String, pub dims: Vec<(String, Option<i64>)>, pu
 pub struct IrExtern { pub name: String, pub params: Vec<(String, Ty)>, pub ret: Option<Ty> }
 
 #[derive(Clone, Debug)]
-pub struct IrFunc { pub name: String, pub kind: FnKind, pub params: Vec<(String, Ty)>, pub ret: Option<Ty>, pub body: Vec<IrStmt> }
+pub struct IrFunc { pub name: String, pub kind: FnKind, pub params: Vec<(String, Ty)>, pub ret: Option<Ty>, pub body: Vec<IrStmt>, pub generics: Vec<String> }
 
 #[derive(Clone, Debug)]
 pub enum IrStmt {
@@ -57,7 +57,7 @@ pub enum IrExprKind {
     Try(Box<IrExpr>),
     Array(Vec<IrExpr>),
     StructLit { name: String, fields: Vec<(String, IrExpr)> },
-    RegionAlloc { region: String, method: String, dtype: String, shape: Vec<String> },
+    RegionAlloc { region: String, method: String, dtype: String, shape: Vec<String>, args: Vec<IrExpr> },
     Unsafe(Vec<IrStmt>),
 }
 
@@ -127,7 +127,7 @@ impl<'a> Lower<'a> {
         let mut body = Vec::new();
         if let Some(b) = &f.body { body = self.block(b); }
         let body = if f.kind == FnKind::Fused { vec![IrStmt::FusedKernel { name: f.name.clone(), body }] } else { body };
-        IrFunc { name: f.name.clone(), kind: f.kind, params, ret: sig.and_then(|s| s.ret), body }
+        IrFunc { name: f.name.clone(), kind: f.kind, params, ret: sig.as_ref().and_then(|s| s.ret.clone()), body, generics: sig.map(|s| s.generics.clone()).unwrap_or_default() }
     }
 
     // compiler temporaries use the reserved prefix __jx_t_; user identifiers are emitted as jxu_<name>,
@@ -388,6 +388,9 @@ impl<'a> Lower<'a> {
                     Ty::Struct { name: sn, args } => self.field_ty(sn, args, name),
                     Ty::Scalar(Sc::Str) if name == "len" => Ty::Scalar(Sc::Int("usize".into())),
                     Ty::Scalar(Sc::Str) if name == "ptr" => Ty::Scalar(Sc::Ptr),
+                    Ty::Result { ok: _, err: _ } if name == "is_ok" => Ty::Scalar(Sc::Bool),
+                    Ty::Result { ok, .. } if name == "ok" => (**ok).clone(),
+                    Ty::Result { err, .. } if name == "err" => (**err).clone(),
                     _ => Ty::Unknown,
                 };
                 mk(IrExprKind::Field { recv: Box::new(r), name: name.clone() }, ty)
@@ -414,7 +417,7 @@ impl<'a> Lower<'a> {
                         "format" => Ty::Scalar(Sc::Str),
                         _ => Ty::Unknown,
                     };
-                    return mk(IrExprKind::RegionAlloc { region: rn, method: name.clone(), dtype, shape: sh.iter().map(|p| p.show()).collect() }, ty);
+                    return mk(IrExprKind::RegionAlloc { region: rn, method: name.clone(), dtype, shape: sh.iter().map(|p| p.show()).collect(), args: argv }, ty);
                 }
                 match name.as_str() {
                     "to" => {
@@ -668,7 +671,7 @@ fn ex(e: &IrExpr) -> String {
         IrExprKind::Try(x) => format!("{}?", ex(x)),
         IrExprKind::Array(xs) => format!("[{}]", xs.iter().map(ex).collect::<Vec<_>>().join(", ")),
         IrExprKind::StructLit { name, fields } => format!("{} {{ {} }}", name, fields.iter().map(|(n, v)| format!("{}: {}", n, ex(v))).collect::<Vec<_>>().join(", ")),
-        IrExprKind::RegionAlloc { region, method, dtype, shape } => format!("{}.{}<{}>[{}]", region, method, dtype, shape.join(", ")),
+        IrExprKind::RegionAlloc { region, method, dtype, shape, args } => if method == "format" { format!("{}.format({})", region, args.iter().map(ex).collect::<Vec<_>>().join(", ")) } else { format!("{}.{}<{}>[{}]", region, method, dtype, shape.join(", ")) },
         IrExprKind::Unsafe(b) => { let mut o = String::new(); o.push_str("unsafe { "); for s in b { if let IrStmt::Expr(x) = s { o.push_str(&ex(x)); } } o.push_str(" }"); o }
     };
     if matches!(e.kind, IrExprKind::Var(_) | IrExprKind::Int(_) | IrExprKind::Float(_)) || t == "void" || t == "?" { s } else { format!("{} : {}", s, t) }
