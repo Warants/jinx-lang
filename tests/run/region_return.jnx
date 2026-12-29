@@ -1,0 +1,25 @@
+// Functies waarvan de hele body één region-blok is dat eindigt met return.
+struct P {
+    x: i64,
+    y: f64,
+}
+fn f() -> i64 {
+    region m(1.MB, @cpu) {
+        let t = m.zeros<f32>[4]
+        return 7
+    }
+}
+fn h() -> P {
+    region m(1.MB, @cpu) {
+        return P { x: 3, y: 0.5 }
+    }
+}
+fn k() -> str {
+    region m(1.MB, @cpu) {
+        return "ok"
+    }
+}
+fn main() {
+    let p = h()
+    print(f(), p.x, p.y, k())
+}

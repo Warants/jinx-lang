@@ -1,0 +1,7 @@
+// H1: alleen ABI "C" is toegestaan.
+extern "niet-C-abi" {
+    fn llabs(x: i64) -> i64
+}
+fn main() {
+    print(1)
+}

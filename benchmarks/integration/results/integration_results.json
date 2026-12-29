@@ -1,0 +1,158 @@
+[
+ {
+  "pad": "Native Jinx-aanroep (baseline, in-process)",
+  "ms": 32.781217,
+  "cps": 30.505273797492023,
+  "rss_kb": 6112,
+  "srv_kb": 0,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "C-ABI dlopen vóór (per aanroep laden + allocatie/kopie)",
+  "ms": 32.373677,
+  "cps": 30.889293174822246,
+  "rss_kb": 6092,
+  "srv_kb": 0,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "C-ABI dlopen ná (eenmalig laden, hergebruikte zero-copy buffer)",
+  "ms": 34.257984,
+  "cps": 29.190275761702733,
+  "rss_kb": 6092,
+  "srv_kb": 0,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "Plugin laden (dlopen + init + free, eenmalige laadkosten)",
+  "ms": 0.043346,
+  "cps": 23070.1794859964,
+  "rss_kb": 6112,
+  "srv_kb": 0,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "Plugin invoke (geladen plugin, herhaalde aanroep)",
+  "ms": 32.111027,
+  "cps": 31.141950084623577,
+  "rss_kb": 6096,
+  "srv_kb": 0,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "Python ctypes C-ABI vóór (per aanroep allocatie/kopie)",
+  "ms": 32.130543,
+  "cps": 31.123034553135312,
+  "rss_kb": 22544,
+  "srv_kb": 0,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "ComfyUI ná: Python ctypes C-ABI zero-copy buffer",
+  "ms": 33.604902,
+  "cps": 29.757563345966606,
+  "rss_kb": 22416,
+  "srv_kb": 0,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "Obsidian vóór: per actie subprocess + JSON/tekstuitvoer",
+  "ms": 34.504095,
+  "cps": 28.98206720100904,
+  "rss_kb": 20468,
+  "srv_kb": 0,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "ComfyUI vóór: Python JSON/HTTP + JSON-float-array (nieuwe connectie)",
+  "ms": 37.6955,
+  "cps": 26.528365454762504,
+  "rss_kb": 24100,
+  "srv_kb": 24156,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "Obsidian ná: persistente lokale HTTP keep-alive brug (JSON)",
+  "ms": 35.463515,
+  "cps": 28.19799447403902,
+  "rss_kb": 23744,
+  "srv_kb": 23560,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "Atomic Chat vóór: per bericht JSON/HTTP nieuwe connectie",
+  "ms": 36.984788,
+  "cps": 27.03814335775022,
+  "rss_kb": 24288,
+  "srv_kb": 23704,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ },
+ {
+  "pad": "Atomic Chat ná: keep-alive + binaire payload (octet-stream)",
+  "ms": 33.233526,
+  "cps": 30.090096368348036,
+  "rss_kb": 23560,
+  "srv_kb": 23676,
+  "chk": [
+   -0.484567265835795,
+   -0.446649884426798,
+   -4344.68062468107
+  ],
+  "ok": true
+ }
+]

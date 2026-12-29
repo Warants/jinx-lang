@@ -1,0 +1,45 @@
+// 07_data_sql.jnx — SQL layer: declarative data with parameterized queries
+// There is no SQL text parser: filter values are always compared as literal
+// values (parameter binding). Input such as ' OR '1'='1 therefore never becomes query logic.
+
+module data_sql
+
+fn main() {
+    let customers: i64 = sql_create("customers")
+    let c1: i64 = sql_add_column(customers, "name")
+    let c2: i64 = sql_add_column(customers, "city")
+    let c3: i64 = sql_add_column(customers, "revenue")
+    print("columns:", c1, c2, c3)
+
+    let r: i64 = sql_insert_begin(customers)
+    let a: bool = sql_insert_set(customers, "name", "alice")
+    let b: bool = sql_insert_set(customers, "city", "utrecht")
+    let c: bool = sql_insert_set(customers, "revenue", "120.5")
+    let r2: i64 = sql_insert_begin(customers)
+    let d: bool = sql_insert_set(customers, "name", "bob")
+    let e: bool = sql_insert_set(customers, "city", "utrecht")
+    let f: bool = sql_insert_set(customers, "revenue", "80")
+    let r3: i64 = sql_insert_begin(customers)
+    let g: bool = sql_insert_set(customers, "name", "carol")
+    let h: bool = sql_insert_set(customers, "city", "delft")
+    let i: bool = sql_insert_set(customers, "revenue", "50")
+    print("rows:", r, r2, r3, "set:", a, b, c, d, e, f, g, h, i)
+
+    // Normal parameterized selection and aggregation
+    print("utrecht:")
+    print(sql_select_where(customers, "city", "utrecht"))
+    print("count utrecht:", sql_count_where(customers, "city", "utrecht"))
+    print("revenue utrecht:", sql_sum_where(customers, "revenue", "city", "utrecht"))
+
+    // SQL injection attempt: treated as a literal value, so 0 rows
+    let injection: str = "' OR '1'='1"
+    print("injection count:", sql_count_where(customers, "name", injection))
+    print("injection select:")
+    print(sql_select_where(customers, "name", injection))
+    print("injection as literal:", sql_escape(injection))
+
+    // A row whose name is literally the injection text matches only itself
+    let r4: i64 = sql_insert_begin(customers)
+    let j: bool = sql_insert_set(customers, "name", "' OR '1'='1")
+    print("literal row:", r4, j, "count:", sql_count_where(customers, "name", injection))
+}

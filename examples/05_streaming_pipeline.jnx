@@ -1,4 +1,4 @@
-// 05_streaming_pipeline.jnx — Systeemlaag, zero-copy C-interop en AI-inferentie in één bestand
+// 05_streaming_pipeline.jnx — Systems layer, zero-copy C interop and AI inference in one file
 
 module streaming_pipeline
 
@@ -14,7 +14,7 @@ struct TokenChunk {
 fn stream_tokens(prompt: str, max_tokens: usize) -> result<usize, str> {
     let mut emitted: usize = 0
 
-    // Host-region voor tijdelijke strings en IO-buffers: nul heap-fragmentatie
+    // Host region for temporary strings and IO buffers: zero heap fragmentation
     region request_mem(16.MB, @cpu) {
         for step in 0..max_tokens {
             let chunk = TokenChunk {
@@ -24,7 +24,7 @@ fn stream_tokens(prompt: str, max_tokens: usize) -> result<usize, str> {
 
             let rc = unsafe { write_stdout_bytes(chunk.text.ptr, chunk.text.len) }
             if rc < 0 {
-                return err("stdout schrijffout")
+                return err("stdout write error")
             }
             emitted += 1
         }
@@ -33,11 +33,11 @@ fn stream_tokens(prompt: str, max_tokens: usize) -> result<usize, str> {
     return ok(emitted)
 }
 
-// Direct uitvoerbaar met `jinx run examples/05_streaming_pipeline.jnx`:
-// write_stdout_bytes wordt door de Jinx C11-runtime geleverd (fwrite naar stdout).
+// Directly runnable with `jinx run examples/05_streaming_pipeline.jnx`:
+// write_stdout_bytes is provided by the Jinx C11 runtime (fwrite to stdout).
 fn main() {
-    let r = stream_tokens("hallo", 3)
+    let r = stream_tokens("hello", 3)
     print("emitted:", r.is_ok, r.ok)
-    let e = stream_tokens("hallo", 0)
+    let e = stream_tokens("hello", 0)
     print("empty:", e.is_ok, e.ok)
 }

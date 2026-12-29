@@ -1,4 +1,4 @@
-// 02_mlp_fusion.jnx — SwiGLU MLP met @fused kernel-fusie en compile-time shape-check
+// 02_mlp_fusion.jnx — SwiGLU MLP with @fused kernel fusion and compile-time shape check
 
 module mlp_fusion
 
@@ -10,8 +10,8 @@ struct SwiGluWeights<D, H> {
     w_down: tensor<f16>[H, D] @gpu,
 }
 
-// @fused dwingt de compiler om matmul + silu + vermenigvuldiging samen te smelten
-// zonder tussentijdse VRAM-buffers te schrijven.
+// @fused forces the compiler to fuse matmul + silu + multiplication
+// without writing intermediate VRAM buffers.
 @fused
 fn swiglu<B, S, D, H>(
     x: tensor<f16>[B, S, D] @gpu,
@@ -19,11 +19,11 @@ fn swiglu<B, S, D, H>(
 ) -> tensor<f16>[B, S, D] @gpu {
     let gate = silu(x @ w.w_gate)   // [B, S, H]
     let up   = x @ w.w_up           // [B, S, H]
-    return (gate * up) @ w.w_down   // [B, S, D] — mismatch is compile-error
+    return (gate * up) @ w.w_down   // [B, S, D] — a mismatch is a compile error
 }
 
-// Direct uitvoerbaar met `jinx run examples/02_mlp_fusion.jnx`: kleine concrete tensors
-// (B = 1, S = 2, D = 2, H = 2) door dezelfde generieke swiglu-functie.
+// Directly runnable with `jinx run examples/02_mlp_fusion.jnx`: small concrete tensors
+// (B = 1, S = 2, D = 2, H = 2) through the same generic swiglu function.
 fn main() {
     region mem(1.MB, @gpu) {
         let mut x = mem.zeros<f16>[1, 2, 2]

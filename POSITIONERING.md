@@ -1,5 +1,12 @@
 # Positionering van Jinx (`.jnx`)
 
+## 0. Leidende visie en kernprincipes (JINX, 27 december 2026)
+
+- **JNX als nieuwe Python en nieuwe AI-standaard.** JNX moet net zo toegankelijk en productief zijn als Python, maar met compile-time tensor-shapes, region/value memory management, hardware-abstractie over NVIDIA, AMD, Apple Silicon, Samsung (Android), Windows, macOS en Linux, en AI-native functionaliteit ingebouwd. `.jnx` is de beoogde standaard bestandsindeling en programmeertaal voor AI-ontwikkeling, ter vervanging van de gefragmenteerde Python + C++ + Rust-stack.
+- **Single-file `.jnx` + native GGUF.** Eén `.jnx`-bestand verenigt model, codering (`f16`/`bf16`/`fp8`), runtime-logica en hardware-abstractie, zonder losse modelbestanden ernaast. Het binaire containerformaat (JNXC v1.0) is formeel vastgelegd in `SPEC.md`.
+- **Vijf paradigma's in één taal.** JNX verenigt **Python** (productiviteit en leesbaarheid), **C++** (performance en systems-controle), **PHP** (web en veilige responses), **SQL** (geparametriseerde data- en query-verwerking) en **JavaScript** (JSON en frontend/web-interoperabiliteit) in één samenhangende taal. De PHP-, SQL- en JavaScript-lagen zijn nu als veilige builtins gebouwd en getest (zie sectie 9).
+- **Mens-centraal ontwerp.** De eindgebruiker staat centraal in plaats van de machine: mensen zijn niet langer ondergeschikt aan de technologie, en `.jnx` moet intuïtief aanvoelen voor mensen uit elke achtergrond, zonder overbodige toolchain-frictie of cryptische syntax.
+
 ## 1. De ene concrete klus
 **Lokale AI-modellen en inference-pipelines verschepen als één leesbaar `.jnx`-bestand dat op elke PC compileert naar één kleine, snelle native binary — zonder Python, Docker, conda, pip of runtime-crashes.**
 
@@ -48,7 +55,7 @@ Halide won niet door een algemene taal voor alles te zijn, maar door één taak 
 
 **Strategische volgorde:**
 - **Nu eerst:** alles in de kern en de **hardware-versnelde matmul-backend** (zie sectie 5) rock-solid en snel werkend krijgen.
-- **Later (nog te vroeg):** directe GGUF-gewichten laden en de keuze *óf* Jinx open source wordt — pas beslissen zodra de techniek volledig staat.
+- **Nu (besluit JINX, 27 december 2026):** native GGUF v3-ondersteuning en embedded single-file `.jnx`-opslag zijn opgenomen (zie `runtime/jx_gguf.c`, `benchmarks/gguf/` en `SPEC.md`). De keuze *óf* Jinx open source wordt blijft open.
 
 ---
 
@@ -114,7 +121,7 @@ De taal heeft `@gpu`, `.to(@gpu)` en deadlock-vrije `barrier()` al in de checker
    - **Python:** direct aanroepen via `ctypes` of een dunne gegenereerde wrapper — de bestaande Python-app blijft staan, alleen de trage of geheugenkritische stap draait in `.jnx`.
    - **Rust:** directe koppeling via standaard `extern "C"` FFI.
 2. **Bestaande dataformaten hergebruiken (geen eigen data-eiland)**
-   - Geen verplicht nieuw gewichten-formaat verzinnen. Eerst simpele, universele binaire tensors (raw `f32`/`f16`, `.npy`) in- en uitvoeren, en later pas (zodra de kern staat) directe GGUF/safetensors-bruggen.
+   - Geen verplicht nieuw gewichten-formaat verzinnen. Eerst simpele, universele binaire tensors (raw `f32`/`f16`, `.npy`) in- en uitvoeren, en daarnaast directe GGUF v3-ondersteuning: GGUF-modellen kunnen native worden geladen, of als GGUF-payload in één single-file `.jnx`-container worden opgenomen.
 3. **Herkenbaarheid en lage instapdrempel**
    - Korte "Voor/Na"-migratievoorbeelden (1-op-1 van NumPy/PyTorch en C++ naar `.jnx`, inclusief automatische checksum-vergelijking zoals in `benchmarks/`).
    - Lichte editor-ondersteuning (syntax-highlighting en `jinx check`-foutmeldingen in VS Code / Cursor) zodat `.jnx` direct vertrouwd aanvoelt.
@@ -138,3 +145,51 @@ De taal heeft `@gpu`, `.to(@gpu)` en deadlock-vrije `barrier()` al in de checker
 | **2. Inbedden als library** | `.jnx` bouwen als `.so`/`.dylib`/`.dll` + `.h` en aanroepen vanuit Python, C++ of Rust. | Laag | **Geplande adoptie-tooling** (`--shared`) |
 | **3. Zelfstandige binary** | Hele inference-pipeline in `.jnx` verschepen als 1 kleine native binary zonder Python/venv. | Laag | **Nu al mogelijk voor CPU**; GPU volgt in Fase 2C |
 | **4. Multi-hardware schalen** | Dezelfde `.jnx`-file draait op Linux/macOS/Windows CPU én Metal/CUDA/Vulkan GPU's. | Gecontroleerd | **Volgt na Fase 2A–2C** |
+
+---
+
+## 8. Platformonafhankelijk: geen Mac vs Windows
+**Een CPU is een CPU, een GPU is een GPU.** Jinx dwingt geen keuze tussen Mac en Windows af: één `.jnx`-bestand moet op Linux, macOS en Windows dezelfde numerieke uitkomst geven. De hardware-zelfcheck (`integrations/hardware_check.jnx`) kiest de backend op basis van de aanwezige hardware, niet op basis van het OS. Zie `INTEGRATIE_API.md` en de vóór/ná-matrix in `benchmarks/RESULTS.md`.
+
+---
+
+## 9. JNX als wereldwijde standaard: vijf paradigma's, mens centraal
+
+**Doel:** JNX wordt de wereldwijde standaard waarin de eindgebruiker centraal staat. Mensen hoeven niet langer ondergeschikt te zijn aan de technologie of aan vijf verschillende ecosystemen: één taal, één `.jnx`-bestand, veilige standaardinstellingen.
+
+| Paradigma | Wat JNX ervan overneemt | Status in JNX |
+|---|---|---|
+| **Python** | productiviteit, leesbaarheid, AI-native werken | aanwezig (syntax, tensors, `result`) |
+| **C++** | performance, systems-controle, C-ABI | aanwezig (C11-backend, `jinx build --shared`, regio's) |
+| **PHP** | web en HTML-templating | **gebouwd**: `html_escape` (automatische XSS-escaping) en `http_response` (veilige headers, CRLF-injectie geweigerd); `examples/06_web_php.jnx` |
+| **SQL** | declaratieve data en queries | **gebouwd**: in-memory tabellen met uitsluitend geparametriseerde filters, selectie en aggregatie; SQL-injectie per constructie onmogelijk; `examples/07_data_sql.jnx` |
+| **JavaScript** | JSON en frontend/web-interoperabiliteit | **gebouwd**: `json_escape` (geldig en `</script>`-veilig JSON), JSON-contract en ES-module `integrations/jinx_client.mjs` zonder `eval`/`innerHTML`; `examples/08_json_js.jnx`, `integrations/js_bridge.jnx` |
+
+**Veilig voor de eindgebruiker, standaard:** uitvoer wordt standaard ge-escaped, queries zijn altijd geparametriseerd, HTTP-responses krijgen altijd veilige headers, en er zijn geen externe afhankelijkheden (`Cargo.toml` blijft zonder externe crates).
+
+**Eerlijke beperkingen:** dit zijn ingebouwde, veilige bouwstenen, geen volledige PHP-, SQL- of JavaScript-interpreter. Er is nog geen HTTP-server, geen SQL-tekstparser, geen schijfopslag voor tabellen en geen WASM-runtime. Die uitbreidingen moeten eerst door de 3-laags zeefprocedure.
+
+## 10. Eén verenigd JNX-ecosysteem (GB-64)
+
+JNX brengt de paradigma's van meerdere talen samen in één `.jnx`-bestand, met veilige standaardinstellingen en zonder externe dependencies:
+
+| Paradigma | Wat JNX ervan overneemt | Status |
+|---|---|---|
+| Python | leesbare syntax, tensor-/AI-code | aanwezig |
+| C++ | native snelheid via C11-backend, regions zonder GC | aanwezig |
+| Rust | geheugenveiligheid via regions, geen borrow-checker-frictie | aanwezig |
+| PHP | veilige HTML-responses, `html_escape`, `http_response` | aanwezig |
+| SQL | geparametriseerde in-memory tabellen | aanwezig |
+| JavaScript | JSON (`json_escape`), JS-bridge | aanwezig |
+| CSS | `css_escape`, `css_rule` zonder CSS-injectie | aanwezig (GB-64) |
+| HTML | `html_tag` met tag-allowlist en XSS-escaping | aanwezig (GB-64) |
+| cURL/HTTP | `http_url_safe`, `http_request_build` (SSRF/CRLF-veilig) | bouwstenen (GB-64), geen eigen netwerk/TLS |
+| YAML/TOML | `config_get` | platte sleutel/waarde (GB-64) |
+| Regex | `regex_match` in lineaire tijd | aanwezig (GB-64) |
+| Shell | `shell_arg_safe`, `shell_quote` | aanwezig (GB-64) |
+| TypeScript | `schema_check_type` | aanwezig (GB-64) |
+| Go | pipelines van kleine, zelf-weigerende stappen | patroon (GB-64) |
+| Swift/Kotlin, WebAssembly | mobiele en browser-doelen | nog geen eigen backend |
+| GPU-compute (Metal/CUDA/Vulkan) | `runtime/gpu/` | Metal gemeten op M2 Max; CUDA nog niet gebouwd op Windows; Vulkan open |
+
+Eerlijke beperking: de nieuwe lagen zijn veilige kernbouwstenen in de JNX-runtime, geen volledige externe runtimes (geen browser-CSS-engine, geen HTTP-stack met TLS, geen volledige YAML/TOML-parser).

@@ -1,10 +1,10 @@
-// 04_custom_kernel.jnx — Eén low-level GPU-kernel voor zowel Apple Metal als NVIDIA CUDA
+// 04_custom_kernel.jnx — One low-level GPU kernel for both Apple Metal and NVIDIA CUDA
 
 module custom_kernel
 
 dim Rows, Cols
 
-// Compileert direct naar Metal (M2 Max) én CUDA PTX (RTX 3060) zonder C++/CUDA-lijm.
+// Compiles directly to Metal (M2 Max) and CUDA PTX (RTX 3060) without C++/CUDA glue.
 kernel fn rms_norm<Rows, Cols>(
     x: tensor<f16, row_major>[Rows, Cols] @gpu,
     weight: tensor<f16>[Cols] @gpu,
@@ -12,12 +12,12 @@ kernel fn rms_norm<Rows, Cols>(
     eps: f32,
 ) {
     let row = block_id().x
-    // Geen vroege 'return' vóór een barrier(): threads met row >= Rows zouden de
-    // barrier() nooit bereiken (deadlock). In plaats daarvan blijft elke thread
-    // deelnemen en worden alleen de globale loads/stores bewaakt met 'if row < Rows'.
+    // No early 'return' before a barrier(): threads with row >= Rows would never
+    // reach the barrier() (deadlock). Instead, every thread keeps participating
+    // and only the global loads/stores are guarded with 'if row < Rows'.
     let active = row < Rows
 
-    // Gedeeld blokgeheugen: elke thread schrijft zijn partiële kwadratensom.
+    // Shared block memory: each thread writes its partial sum of squares.
     shared partial: tensor<f32>[256]
     let tid = thread_id().x
 
@@ -29,11 +29,11 @@ kernel fn rms_norm<Rows, Cols>(
         }
     }
     partial[tid] = sum_sq
-    barrier() // alle threads hebben hun deel geschreven
+    barrier() // all threads have written their part
 
     let mean_sq = block_reduce_sum(partial[tid]) / (Cols as f32)
     let inv_rms = rsqrt(mean_sq + eps)
-    barrier() // iedereen heeft gelezen voordat partial eventueel hergebruikt wordt
+    barrier() // everyone has read before partial is possibly reused
 
     if active {
         for col in thread_stride(0..Cols) {

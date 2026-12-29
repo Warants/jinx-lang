@@ -1,0 +1,105 @@
+// cross_vendor_standard.jnx — één uniforme Jinx-kern voor NVIDIA (CUDA), AMD (ROCm/Vulkan),
+// Apple Silicon (Metal) en CPU, op Windows, macOS en Linux.
+// "1 Code, 1 Standard": het OS kiest niets; alleen de hardware telt (CPU is CPU, GPU is GPU).
+// Backend-codes: 0 = CPU-referentie (C11), 1 = NVIDIA CUDA, 2 = AMD ROCm, 3 = AMD/cross-vendor Vulkan,
+// 4 = Apple Metal. GPU-backends zijn nog niet gebouwd (Fase 2C), dus elke vendor valt nu terug op
+// het deterministische CPU-referentiepad. Daardoor is de checksum voor elke vendor identiek.
+module cross_vendor_standard
+
+// Gedeelde modelkern (identiek aan benchmarks/mlp_bench.jnx), ITERS keer, f64-referentie:
+//     h = silu(x @ w1); y = h @ w2; x = x + 0.125 * y
+// De kern is in elk profiel letterlijk gelijk; alleen het profiel eromheen (budget, opslag,
+// tegel/batch-variant) verschilt. Zo blijft "1 Code, 1 Standard" controleerbaar via de checksum.
+dim B = 128
+dim D = 256
+dim H = 128
+dim ITERS = 10
+
+fn mlp_checksum(label: str) {
+    region mem(64.MB, @cpu) {
+        let mut x = mem.zeros<f64>[B, D]
+        let mut w1 = mem.zeros<f64>[D, H]
+        let mut w2 = mem.zeros<f64>[H, D]
+        for i in 0..B {
+            for j in 0..D {
+                x[i, j] = ((i * 7 + j * 3) % 17) as f64 / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i, j] = ((i * 3 + j * 2) % 11) as f64 / 64.0 - 0.078125
+            }
+        }
+        for it in 0..ITERS {
+            let h = silu(x @ w1)
+            let y = h @ w2
+            x = x + y * 0.125
+        }
+        let mut s: f64 = 0.0
+        let mut wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i, j]
+                s = s + v
+                wsum = wsum + v * ((i * D + j + 1) as f64)
+            }
+        }
+        let mut cs = mem.zeros<f64>[3]
+        cs[0] = x[0, 0]
+        cs[1] = s
+        cs[2] = wsum
+        print(label, cs)
+    }
+}
+
+fn backend_naam(code: i64) -> str {
+    if code == 1 {
+        return "nvidia-cuda"
+    }
+    if code == 2 {
+        return "amd-rocm"
+    }
+    if code == 3 {
+        return "vulkan-compute"
+    }
+    if code == 4 {
+        return "apple-metal"
+    }
+    return "cpu-c11"
+}
+
+// Kiest de gewenste backend op basis van hardware, niet van het OS.
+// Zolang GPU-kernels ontbreken, is het uitvoerpad altijd 0 (CPU-referentie).
+fn uitvoerpad(gewenst: i64) -> i64 {
+    if gewenst == 1 {
+        return 0
+    }
+    if gewenst == 2 {
+        return 0
+    }
+    if gewenst == 3 {
+        return 0
+    }
+    if gewenst == 4 {
+        return 0
+    }
+    return 0
+}
+
+fn draai(os_naam: str, gewenst: i64) {
+    print("os", os_naam, "gewenst", backend_naam(gewenst), "uitvoerpad", backend_naam(uitvoerpad(gewenst)))
+    mlp_checksum("checksum")
+}
+
+fn main() {
+    draai("windows", 1)
+    draai("linux", 2)
+    draai("linux", 3)
+    draai("macos", 4)
+    draai("windows", 0)
+}

@@ -1,0 +1,2 @@
+redeclares an internal Jinx runtime symbol
+'__jx_intern'

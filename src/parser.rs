@@ -3,13 +3,32 @@ use crate::lexer::{Span, Tok, Token};
 
 pub struct ParseError { pub span: Span, pub msg: String }
 
-pub struct Parser { toks: Vec<Token>, pos: usize, no_struct: bool }
+pub struct Parser { toks: Vec<Token>, pos: usize, no_struct: bool, depth: u32 }
+
+/// M1: maximale nestingdiepte (expressies, blokken, types) tegen stack-overflow-DoS.
+const MAX_DEPTH: u32 = 128;
 
 type PResult<T> = Result<T, ParseError>;
 
-pub fn parse(toks: Vec<Token>) -> PResult<Module> { Parser { toks, pos: 0, no_struct: false }.module() }
+pub fn parse(toks: Vec<Token>) -> PResult<Module> { Parser { toks, pos: 0, no_struct: false, depth: 0 }.module() }
 
 impl Parser {
+    fn enter(&mut self) -> PResult<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH { return self.err(format!("nesting too deep (maximum depth is {})", MAX_DEPTH)); }
+        Ok(())
+    }
+    fn leave(&mut self) { self.depth -= 1; }
+    /// N1: elke stap van een iteratieve keten (postfix `.veld`/`[i]`/`(...)`/`as`/`?`, binaire
+    /// operatoren, dimensie-producten) telt mee voor MAX_DEPTH, zodat lange links-leunende
+    /// ketens geen stack-overflow meer kunnen veroorzaken in latere fasen of bij Drop.
+    fn chain_step(&mut self, chain_len: &mut u32) -> PResult<()> {
+        *chain_len += 1;
+        if self.depth + *chain_len > MAX_DEPTH {
+            return self.err(format!("keten te lang: nesting too deep (diepte {} + ketenlengte {} overschrijdt de maximale diepte van {})", self.depth, *chain_len, MAX_DEPTH));
+        }
+        Ok(())
+    }
     fn peek(&self) -> &Tok { &self.toks[self.pos].tok }
     fn peek_at(&self, n: usize) -> &Tok { &self.toks[(self.pos + n).min(self.toks.len() - 1)].tok }
     fn span(&self) -> Span { self.toks[self.pos].span }
@@ -145,6 +164,13 @@ impl Parser {
 
     // ----- types -----
     fn ty(&mut self) -> PResult<Type> {
+        self.enter()?;
+        let r = self.ty_inner();
+        self.leave();
+        r
+    }
+
+    fn ty_inner(&mut self) -> PResult<Type> {
         let span = self.span();
         if self.eat(&Tok::Star) {
             let mutable = if self.eat_kw("mut") { true } else if self.eat_kw("const") { false } else { return self.err("expected 'const' or 'mut' after '*' in pointer type"); };
@@ -209,9 +235,18 @@ impl Parser {
 
     /// dimension expression: sums of products, e.g. Heads * HeadDim + 1 or (B + 1) * S
     fn dim_expr(&mut self) -> PResult<DimExpr> {
+        self.enter()?;
+        let r = self.dim_expr_inner();
+        self.leave();
+        r
+    }
+
+    fn dim_expr_inner(&mut self) -> PResult<DimExpr> {
         let mut lhs = self.dim_product()?;
+        let mut chain_len = 0u32;
         loop {
             let op = if self.at(&Tok::Plus) { DimOp::Add } else if self.at(&Tok::Minus) { DimOp::Sub } else { break };
+            self.chain_step(&mut chain_len)?;
             let span = self.span();
             self.bump();
             let rhs = self.dim_product()?;
@@ -221,7 +256,9 @@ impl Parser {
     }
     fn dim_product(&mut self) -> PResult<DimExpr> {
         let mut lhs = self.dim_atom()?;
+        let mut chain_len = 0u32;
         while self.at(&Tok::Star) {
+            self.chain_step(&mut chain_len)?;
             let span = self.span();
             self.bump();
             let rhs = self.dim_atom()?;
@@ -246,6 +283,13 @@ impl Parser {
 
     // ----- statements -----
     fn block(&mut self) -> PResult<Block> {
+        self.enter()?;
+        let r = self.block_inner();
+        self.leave();
+        r
+    }
+
+    fn block_inner(&mut self) -> PResult<Block> {
         let span = self.span();
         self.expect(Tok::LBrace, "'{'")?;
         let saved = self.no_struct; self.no_struct = false;
@@ -261,6 +305,13 @@ impl Parser {
     }
 
     fn stmt(&mut self) -> PResult<Stmt> {
+        self.enter()?;
+        let r = self.stmt_inner();
+        self.leave();
+        r
+    }
+
+    fn stmt_inner(&mut self) -> PResult<Stmt> {
         let span = self.span();
         if self.eat_kw("shared") {
             let name = self.ident("shared buffer name")?;
@@ -335,6 +386,13 @@ impl Parser {
     }
 
     fn if_stmt(&mut self) -> PResult<Stmt> {
+        self.enter()?;
+        let r = self.if_stmt_inner();
+        self.leave();
+        r
+    }
+
+    fn if_stmt_inner(&mut self) -> PResult<Stmt> {
         let span = self.span();
         self.expect(Tok::Kw("if"), "'if'")?;
         let saved = self.no_struct; self.no_struct = true;
@@ -349,7 +407,12 @@ impl Parser {
     }
 
     // ----- expressions -----
-    fn expr(&mut self) -> PResult<Expr> { self.range() }
+    fn expr(&mut self) -> PResult<Expr> {
+        self.enter()?;
+        let r = self.range();
+        self.leave();
+        r
+    }
 
     fn range(&mut self) -> PResult<Expr> {
         let start = self.binary(0)?;
@@ -363,6 +426,7 @@ impl Parser {
 
     fn binary(&mut self, min_prec: u8) -> PResult<Expr> {
         let mut lhs = self.unary()?;
+        let mut chain_len = 0u32;
         loop {
             let (op, prec) = match self.peek() {
                 Tok::Eq => (BinOp::Eq, 1), Tok::Ne => (BinOp::Ne, 1), Tok::Lt => (BinOp::Lt, 1),
@@ -373,6 +437,7 @@ impl Parser {
                 _ => break,
             };
             if prec < min_prec { break; }
+            self.chain_step(&mut chain_len)?;
             self.bump();
             let rhs = self.binary(prec + 1)?;
             let span = lhs.span;
@@ -382,6 +447,13 @@ impl Parser {
     }
 
     fn unary(&mut self) -> PResult<Expr> {
+        self.enter()?;
+        let r = self.unary_inner();
+        self.leave();
+        r
+    }
+
+    fn unary_inner(&mut self) -> PResult<Expr> {
         let span = self.span();
         if self.eat(&Tok::Minus) {
             let expr = self.unary()?;
@@ -452,8 +524,12 @@ impl Parser {
 
     fn postfix(&mut self) -> PResult<Expr> {
         let mut e = self.primary()?;
+        let mut chain_len = 0u32;
         loop {
             let span = self.span();
+            if self.at(&Tok::Dot) || self.at(&Tok::LParen) || self.at(&Tok::LBracket) || self.at_kw("as") || self.at(&Tok::Question) {
+                self.chain_step(&mut chain_len)?;
+            }
             if self.eat(&Tok::Dot) {
                 let name = self.ident("field or method name")?;
                 let generics = self.generic_args()?;

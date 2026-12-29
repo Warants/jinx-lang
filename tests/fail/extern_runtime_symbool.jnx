@@ -1,0 +1,8 @@
+// H1: interne runtime-symbolen (jx_* / __jx_*) mogen niet via extern "C" worden geherdeclareerd.
+extern "C" {
+    fn jx_fail(msg: *const u8)
+    fn __jx_intern(x: i64) -> i64
+}
+fn main() {
+    print(1)
+}

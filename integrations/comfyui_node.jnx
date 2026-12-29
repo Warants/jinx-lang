@@ -1,0 +1,84 @@
+// comfyui_node.jnx — ComfyUI tensor-node in Jinx. Een ComfyUI-node krijgt normaal tensors via Python. Deze node beschrijft het Jinx-alternatief: een C-ABI-aanroep (ctypes) met een zero-copy buffer (jx_buf_t). Hier wordt het node-contract (invoercontrole + MLP-stap) in Jinx uitgevoerd.
+module comfyui_node
+
+extern "C" {
+    fn strcmp(a: str, b: str) -> i32
+}
+
+// Gedeelde MLP-inferentiestap (identiek aan benchmarks/mlp_bench.jnx), ITERS keer, f64:
+//     h = silu(x @ w1); y = h @ w2; x = x + 0.125 * y
+// Geeft de checksum [x[0,0], som(x), gewogen som(x)] terug als tensor<f64>[3].
+dim B = 128
+dim D = 256
+dim H = 128
+dim ITERS = 10
+
+fn mlp_checksum(label: str) {
+    region mem(64.MB, @cpu) {
+        let mut x = mem.zeros<f64>[B, D]
+        let mut w1 = mem.zeros<f64>[D, H]
+        let mut w2 = mem.zeros<f64>[H, D]
+        for i in 0..B {
+            for j in 0..D {
+                x[i, j] = ((i * 7 + j * 3) % 17) as f64 / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i, j] = ((i * 3 + j * 2) % 11) as f64 / 64.0 - 0.078125
+            }
+        }
+        for it in 0..ITERS {
+            let h = silu(x @ w1)
+            let y = h @ w2
+            x = x + y * 0.125
+        }
+        let mut s: f64 = 0.0
+        let mut wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i, j]
+                s = s + v
+                wsum = wsum + v * ((i * D + j + 1) as f64)
+            }
+        }
+        let mut cs = mem.zeros<f64>[3]
+        cs[0] = x[0, 0]
+        cs[1] = s
+        cs[2] = wsum
+        print(label, cs)
+    }
+}
+
+// Node-invoercontrole: ComfyUI levert tensors als float [B, D].
+// 0 = geldig, 1 = verkeerde vorm, 2 = verkeerd dtype
+fn node_check_input(rows: i64, cols: i64, dtype: str) -> i64 {
+    if rows != B {
+        return 1
+    }
+    if cols != D {
+        return 1
+    }
+    let is_f64 = unsafe { strcmp(dtype, "f64") }
+    let is_f32 = unsafe { strcmp(dtype, "f32") }
+    if is_f64 != 0 {
+        if is_f32 != 0 {
+            return 2
+        }
+    }
+    return 0
+}
+
+fn main() {
+    print("node", "JinxMLP", "categorie", "jinx/integratie")
+    print("invoer_128x256_f64", node_check_input(128, 256, "f64"))
+    print("invoer_128x256_f32", node_check_input(128, 256, "f32"))
+    print("invoer_64x256", node_check_input(64, 256, "f64"))
+    print("invoer_f16", node_check_input(128, 256, "f16"))
+    mlp_checksum("checksum")
+}

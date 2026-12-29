@@ -62,6 +62,7 @@ impl Lexer {
                 }
             }
             let span = self.span();
+            if self.peek() == Some('\0') { return Err((span, "NUL byte (\\0) is not allowed in .jnx source".into())); }
             let c = match self.peek() { None => { out.push(Token { tok: Tok::Eof, span }); return Ok(out); } Some(c) => c };
             let tok = if c.is_ascii_digit() {
                 self.number(span)?
@@ -78,7 +79,9 @@ impl Lexer {
                         Some('"') => break,
                         Some('\\') => {
                             let e = self.bump().unwrap_or('\0');
-                            s.push(match e { 'n' => '\n', 't' => '\t', 'r' => '\r', '0' => '\0', o => o });
+                            // L2: ingebedde NUL in een string-literal wordt geweigerd (voorkomt stille C-string-truncatie).
+                            if e == '0' { return Err((span, "NUL escape '\\0' is not allowed in string literals (would silently truncate C strings)".into())); }
+                            s.push(match e { 'n' => '\n', 't' => '\t', 'r' => '\r', o => o });
                         }
                         Some(ch) => s.push(ch),
                     }

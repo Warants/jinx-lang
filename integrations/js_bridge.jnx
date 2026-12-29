@@ -1,0 +1,23 @@
+// js_bridge.jnx — JavaScript-laag: JSON-contract tussen JNX en een JS/Node/browser-client
+// Uitvoer: een statusregel "rijen: ..." gevolgd door precies één JSON-document op stdout
+// (de JS-client leest de laatste regel). Alle tekstvelden gaan door json_escape(), dus geldig JSON
+// én veilig om in een HTML-pagina te embedden (geen </script>-uitbraak).
+// Bouwen als bibliotheek kan met: jinx build --shared integrations/js_bridge.jnx -o js_bridge.so
+
+module js_bridge
+
+fn main() {
+    let gebruiker: str = "<img src=x onerror=alert(1)>"
+    let melding: str = "</script><script>alert('xss')</script>"
+    let tabel: i64 = sql_create("bezoekers")
+    let k: i64 = sql_add_column(tabel, "naam")
+    let r1: i64 = sql_insert_begin(tabel)
+    let s1: bool = sql_insert_set(tabel, "naam", "alice")
+    let r2: i64 = sql_insert_begin(tabel)
+    let s2: bool = sql_insert_set(tabel, "naam", "<b>bob</b>")
+    print("rijen:", k, r1, s1, r2, s2)
+    region uit(16.KB, @cpu) {
+        let doc: str = uit.format("{\"versie\":1,\"gebruiker\":\"{}\",\"melding\":\"{}\",\"bezoekers\":{},\"html\":\"{}\"}", json_escape(gebruiker), json_escape(melding), sql_count_where(tabel, "naam", "alice") + 1, html_escape(melding))
+        print(doc)
+    }
+}

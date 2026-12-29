@@ -110,9 +110,12 @@ pub fn lower(m: &Module) -> IrModule {
     IrModule { name: m.name.clone().unwrap_or_else(|| "main".into()), dims, externs, structs, funcs, struct_defs, extern_defs }
 }
 
+/// Foutpad zonder paniek: ontbrekende subexpressie wordt een onbekende waarde (laag 8).
+fn unknown_ir() -> IrExpr { IrExpr { kind: IrExprKind::Int(0), ty: Ty::Unknown } }
+
 impl<'a> Lower<'a> {
     fn lookup(&self, n: &str) -> Ty { self.locals.iter().rev().find_map(|s| s.get(n).cloned()).unwrap_or(Ty::Unknown) }
-    fn bind(&mut self, n: &str, t: Ty) { self.locals.last_mut().unwrap().insert(n.to_string(), t); }
+    fn bind(&mut self, n: &str, t: Ty) { if let Some(s) = self.locals.last_mut() { s.insert(n.to_string(), t); } }
 
     fn func(&mut self, f: &FnDecl) -> IrFunc {
         let sig = self.sigs.get(&f.name).cloned();
@@ -195,8 +198,8 @@ impl<'a> Lower<'a> {
             Stmt::Assign { target, op, value, .. } => {
                 let tv = [target, value];
                 let mut sv = self.seq(tv.into_iter());
-                let mut v = sv.pop().unwrap();
-                let t = sv.pop().unwrap();
+                let mut v = sv.pop().unwrap_or_else(unknown_ir);
+                let t = sv.pop().unwrap_or_else(unknown_ir);
                 self.flush_pre(out);
                 v = self.coerce_literal(v, &t.ty);
                 out.push(IrStmt::Assign { target: t, op: *op, value: v });
@@ -220,7 +223,7 @@ impl<'a> Lower<'a> {
                 self.flush_pre(out);
                 let mut b = Vec::new();
                 self.locals.push(HashMap::new());
-                self.bind(var, Ty::Scalar(crate::check::Sc::Int("usize".into())));
+                self.bind(var, Ty::Scalar(crate::check::Sc::Int("i64".into())));
                 for s in &body.stmts { self.stmt(s, &mut b); }
                 self.locals.pop();
                 out.push(IrStmt::For { var: var.clone(), iter, body: b });
@@ -316,7 +319,7 @@ impl<'a> Lower<'a> {
                 mk(IrExprKind::Var(n.clone()), t)
             }
             ExprKind::Unary { op, expr } => { let x = self.expr(expr); let t = x.ty.clone(); mk(IrExprKind::Unary(*op, Box::new(x)), t) }
-            ExprKind::Range { start, end } => { let mut ab = self.seq([start.as_ref(), end.as_ref()].into_iter()); let b = ab.pop().unwrap(); let a = ab.pop().unwrap();  mk(IrExprKind::Range(Box::new(a), Box::new(b)), Ty::Scalar(Sc::Other("range".into()))) }
+            ExprKind::Range { start, end } => { let mut ab = self.seq([start.as_ref(), end.as_ref()].into_iter()); let b = ab.pop().unwrap_or_else(unknown_ir); let a = ab.pop().unwrap_or_else(unknown_ir);  mk(IrExprKind::Range(Box::new(a), Box::new(b)), Ty::Scalar(Sc::Other("range".into()))) }
             ExprKind::Try(x) => {
                 // `e?` propagates an error by returning it from the enclosing function.
                 // Lower it to: let t = e; if t.is_ok == false { <exit open regions>; return t } ; t.ok
@@ -352,8 +355,8 @@ impl<'a> Lower<'a> {
             }
             ExprKind::Binary { op, lhs, rhs } => {
                 let mut lr = self.seq([lhs.as_ref(), rhs.as_ref()].into_iter());
-                let r = lr.pop().unwrap();
-                let l = lr.pop().unwrap(); 
+                let r = lr.pop().unwrap_or_else(unknown_ir);
+                let l = lr.pop().unwrap_or_else(unknown_ir); 
                 let ty = bin_ty(*op, &l.ty, &r.ty);
                 mk(IrExprKind::Binary(*op, Box::new(l), Box::new(r)), ty)
             }
@@ -406,7 +409,7 @@ impl<'a> Lower<'a> {
                 all.extend(args.iter().map(|a| &a.value));
                 let mut sv = self.seq(all.into_iter());
                 let argv: Vec<IrExpr> = sv.split_off(1);
-                let r = sv.pop().unwrap();
+                let r = sv.pop().unwrap_or_else(unknown_ir);
                 if let Ty::Region(_) = &r.ty {
                     let rn = match &r.kind { IrExprKind::Var(n) => n.clone(), _ => String::new() };
                     let dtype = generics.iter().find_map(|g| match g { GenericArg::Dim(DimExpr::Sym(s, _)) => Some(s.clone()), _ => None }).unwrap_or_else(|| "f32".into());
@@ -453,7 +456,7 @@ impl<'a> Lower<'a> {
                 let vals = self.seq(args.iter().map(|a| &a.value));
                 let argv: Vec<(Option<String>, IrExpr)> = args.iter().map(|a| a.name.clone()).zip(vals).collect();
                 let ty = self.call_ty(&name, &argv);
-                let is_builtin = ["silu", "softmax", "causal_mask", "relu", "gelu", "exp", "tanh", "sqrt", "rsqrt", "barrier", "dot", "print", "ok", "err", "block_id", "thread_id", "grid_id", "thread_stride", "block_reduce_sum"].contains(&name.as_str());
+                let is_builtin = ["silu", "softmax", "causal_mask", "relu", "gelu", "exp", "tanh", "sqrt", "rsqrt", "barrier", "dot", "print", "ok", "err", "block_id", "thread_id", "grid_id", "thread_stride", "block_reduce_sum"].contains(&name.as_str()) || crate::check::WEB_BUILTINS.contains(&name.as_str());
                 if is_builtin || argv.iter().any(|(n, _)| n.is_some()) {
                     mk(IrExprKind::Builtin { name, args: argv }, ty)
                 } else {
@@ -512,6 +515,12 @@ impl<'a> Lower<'a> {
             "err" => Ty::Result { ok: Box::new(Ty::Unknown), err: Box::new(a(0)) },
             "block_id" | "thread_id" | "grid_id" => Ty::Scalar(crate::check::Sc::Other("id3".into())),
             "thread_stride" => Ty::Scalar(crate::check::Sc::Other("range".into())),
+            n if crate::check::web_builtin_sig(n).is_some() => match crate::check::web_builtin_sig(n).map(|x| x.1) {
+                Some(crate::check::WebRet::I64) => Ty::Scalar(crate::check::Sc::Int("i64".into())),
+                Some(crate::check::WebRet::Bool) => Ty::Scalar(crate::check::Sc::Bool),
+                Some(crate::check::WebRet::F64) => Ty::Scalar(crate::check::Sc::Float("f64".into())),
+                _ => Ty::Scalar(crate::check::Sc::Str),
+            },
             _ => self.sigs.get(name).and_then(|s| s.ret.clone()).unwrap_or(Ty::Void),
         }
     }

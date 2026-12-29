@@ -1,0 +1,36 @@
+// 11_config_regex_shell.jnx — configuration, linear regex, schema validation and safe shell arguments
+
+module config_regex_shell
+
+fn main() {
+    let yaml: str = "# server configuration\nport: 8080\nhost: \"example.com\"\nname: jnx-demo # comment\n"
+    let toml: str = "port = 9090\nemail = 'admin@example.com'\nactive = true\n"
+
+    // Read configuration (YAML and TOML style)
+    let port: str = config_get(yaml, "port")
+    let host: str = config_get(yaml, "host")
+    print("yaml port:", port, "host:", host, "name:", config_get(yaml, "name"))
+    print("toml port:", config_get(toml, "port"), "email:", config_get(toml, "email"), "active:", config_get(toml, "active"))
+    print("unknown key empty:", "[", config_get(yaml, "missing"), "]")
+    print("key injection rejected:", "[", config_get(yaml, "port: 1\nport"), "]")
+
+    // TypeScript-style schema validation
+    print("schema port int:", schema_check_type(port, "int"))
+    print("schema host url:", schema_check_type("https://example.com", "url"), "internal:", schema_check_type("http://127.0.0.1/", "url"))
+    print("schema email:", schema_check_type(config_get(toml, "email"), "email"))
+    print("schema bool:", schema_check_type(config_get(toml, "active"), "bool"))
+    print("schema float:", schema_check_type("-1.5e3", "float"))
+    print("schema invalid int:", schema_check_type("12abc", "int"))
+
+    // ReDoS-free regex (linear time)
+    print("regex port:", regex_match("^[0-9]+$", port))
+    print("regex host:", regex_match("^[a-z]+(\\.[a-z]+)+$", host))
+    print("regex class:", regex_match("[A-Z]", "jnx"))
+    print("ReDoS (a+)+$ quickly false:", regex_match("(a+)+$", "aaaaaaaaaaaaaaaaaaaaaaaaaaaa!"))
+
+    // Safe shell arguments (argv, never interpreted by a shell)
+    let arg: str = "$(rm -rf /)"
+    print("shell safe:", shell_arg_safe(arg), "quoted:", shell_quote(arg))
+    print("quote with apostrophe:", shell_quote("it's"))
+    print("newline rejected:", shell_arg_safe("a\nb"), "[", shell_quote("a\nb"), "]")
+}
