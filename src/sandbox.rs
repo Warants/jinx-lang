@@ -42,6 +42,8 @@ mod sys {
 
     const RLIMIT_CPU: i32 = 0;
     const RLIMIT_FSIZE: i32 = 1;
+    #[cfg(target_os = "macos")]
+    const RLIMIT_DATA: i32 = 2;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     const RLIMIT_NOFILE: i32 = 7;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -51,15 +53,22 @@ mod sys {
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     const RLIMIT_AS: i32 = 5;
     const SIGKILL: i32 = 9;
+    // Darwin RLIM_INFINITY is 2^63-1, not u64::MAX. Treat both as "no limit".
+    const RLIM_INFINITY: u64 = if cfg!(target_os = "macos") { (1u64 << 63) - 1 } else { u64::MAX };
+    // macOS rejects RLIMIT_NOFILE above OPEN_MAX (10240), even when the hard limit is higher.
+    #[cfg(target_os = "macos")]
+    const OPEN_MAX: u64 = 10240;
 
-    fn set_limit(res: i32, value: u64) -> Result<(), String> {
+    fn set_limit(res: i32, value: u64) -> Result<(), std::io::Error> {
         unsafe {
             let mut cur = Rlimit { cur: 0, max: 0 };
-            if getrlimit(res, &mut cur) != 0 { return Err(format!("getrlimit({}) mislukt", res)); }
+            if getrlimit(res, &mut cur) != 0 { return Err(std::io::Error::last_os_error()); }
             // Nooit een bestaande hardere limiet versoepelen.
-            let v = if cur.max != u64::MAX && value > cur.max { cur.max } else { value };
+            let v = if cur.max != RLIM_INFINITY && cur.max != u64::MAX && value > cur.max { cur.max } else { value };
+            #[cfg(target_os = "macos")]
+            let v = if res == RLIMIT_NOFILE && v > OPEN_MAX { OPEN_MAX } else { v };
             let r = Rlimit { cur: v, max: v };
-            if setrlimit(res, &r) != 0 { return Err(format!("setrlimit({}) mislukt", res)); }
+            if setrlimit(res, &r) != 0 { return Err(std::io::Error::last_os_error()); }
         }
         Ok(())
     }
@@ -69,16 +78,25 @@ mod sys {
         unsafe {
             cmd.pre_exec(move || {
                 if setpgid(0, 0) != 0 { return Err(std::io::Error::last_os_error()); }
-                let fail = |m: String| std::io::Error::new(std::io::ErrorKind::Other, m);
                 if lim.max_mem_mb > 0 && !lim.debug {
-                    set_limit(RLIMIT_AS, lim.max_mem_mb.saturating_mul(1024 * 1024)).map_err(fail)?;
+                    let bytes = lim.max_mem_mb.saturating_mul(1024 * 1024);
+                    // Linux enforces RLIMIT_AS. Apple Silicon rejects RLIMIT_AS and RLIMIT_DATA
+                    // with EINVAL, and older macOS accepts RLIMIT_AS without enforcing it.
+                    // Try the kernel limits, then rely on the parent footprint watchdog.
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = set_limit(RLIMIT_AS, bytes);
+                        let _ = set_limit(RLIMIT_DATA, bytes);
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    set_limit(RLIMIT_AS, bytes)?;
                 }
                 if lim.timeout_s > 0 {
                     // CPU-tijd: timeout + 1 s speling; de wandklok-timeout blijft leidend.
-                    set_limit(RLIMIT_CPU, lim.timeout_s.saturating_add(1)).map_err(fail)?;
+                    set_limit(RLIMIT_CPU, lim.timeout_s.saturating_add(1))?;
                 }
-                set_limit(RLIMIT_NOFILE, MAX_OPEN_FILES).map_err(fail)?;
-                set_limit(RLIMIT_FSIZE, MAX_FSIZE_BYTES).map_err(fail)?;
+                set_limit(RLIMIT_NOFILE, MAX_OPEN_FILES)?;
+                set_limit(RLIMIT_FSIZE, MAX_FSIZE_BYTES)?;
                 #[cfg(target_os = "linux")]
                 {
                     const PR_SET_NO_NEW_PRIVS: i32 = 38;
@@ -87,6 +105,45 @@ mod sys {
                 Ok(())
             });
         }
+    }
+
+    /// Physical footprint of `pid` in bytes, or None if the process is already gone.
+    /// Used on macOS because the kernel does not enforce an address-space cap.
+    #[cfg(target_os = "macos")]
+    pub fn phys_footprint(pid: u32) -> Option<u64> {
+        // rusage_info_v2: uuid[16] + 8 u64 fields before ri_phys_footprint, then more counters.
+        #[repr(C)]
+        struct RUsageInfoV2 {
+            uuid: [u8; 16],
+            user_time: u64,
+            system_time: u64,
+            pkg_idle_wkups: u64,
+            interrupt_wkups: u64,
+            pageins: u64,
+            wired_size: u64,
+            resident_size: u64,
+            phys_footprint: u64,
+            rest: [u64; 10],
+        }
+        const RUSAGE_INFO_V2: i32 = 2;
+        #[link(name = "proc")]
+        extern "C" {
+            fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RUsageInfoV2) -> i32;
+        }
+        let mut info = RUsageInfoV2 {
+            uuid: [0; 16],
+            user_time: 0,
+            system_time: 0,
+            pkg_idle_wkups: 0,
+            interrupt_wkups: 0,
+            pageins: 0,
+            wired_size: 0,
+            resident_size: 0,
+            phys_footprint: 0,
+            rest: [0; 10],
+        };
+        let rc = unsafe { proc_pid_rusage(pid as i32, RUSAGE_INFO_V2, &mut info) };
+        if rc == 0 { Some(info.phys_footprint) } else { None }
     }
 
     pub fn kill_tree(child: &mut Child) {
@@ -213,6 +270,23 @@ pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
                 let _ = child.wait();
                 drop(job);
                 return RunOutcome::Timeout;
+            }
+        }
+        // macOS cannot enforce RLIMIT_AS. Sample phys_footprint and stop the process group
+        // when it exceeds --max-mem-mb. This is sampled, so a spike between polls can overshoot.
+        #[cfg(target_os = "macos")]
+        if lim.max_mem_mb > 0 && !lim.debug {
+            if let Some(bytes) = sys::phys_footprint(child.id()) {
+                let cap = lim.max_mem_mb.saturating_mul(1024 * 1024);
+                if bytes > cap {
+                    sys::kill_tree(&mut child);
+                    let _ = child.wait();
+                    drop(job);
+                    return RunOutcome::Failed(format!(
+                        "jinx run: geheugenlimiet van {} MiB overschreden (macOS phys_footprint {} bytes; RLIMIT_AS wordt op macOS niet afgedwongen)",
+                        lim.max_mem_mb, bytes
+                    ));
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(10));

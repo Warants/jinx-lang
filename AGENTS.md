@@ -46,7 +46,7 @@ jinx pack | sign | verify | unpack | keygen
 Useful flags:
 
 - `--timeout <sec>` — time limit for the program started by `jinx run` (default 30 s for containers; `0` disables it).
-- `--max-mem-mb <MiB>` — address-space limit for that program.
+- `--max-mem-mb <MiB>` — memory limit for that program. Linux enforces it as an address-space cap (`RLIMIT_AS`). macOS cannot enforce `RLIMIT_AS`; `jinx run` then samples physical footprint and stops the process if it exceeds the limit.
 - `--allow-extern` — opt in to `extern "C"`. It is off by default.
 - `--allow-extern-fn=<name>` — allow only the named extern symbols (repeatable).
 - `--emit-c <out.c>` — also write the generated C.

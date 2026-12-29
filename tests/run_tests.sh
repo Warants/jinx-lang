@@ -86,6 +86,30 @@ fi
 CC=${CC:-cc}
 case "$(basename "$CC" | tr 'A-Z' 'a-z')" in cl|cl.exe|clang-cl|clang-cl.exe) MSVC=1;; *) MSVC=0;; esac
 EXE=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=".exe";; esac
+OS=$(uname -s)
+# Apple Clang has ASan/UBSan but not LeakSanitizer (`-fsanitize=leak` is rejected).
+if [ "$OS" = Darwin ]; then
+  SAN_LEAK="-fsanitize=address,undefined"
+  SAN_LEAK_ONLY="-fsanitize=address"
+else
+  SAN_LEAK="-fsanitize=address,leak,undefined"
+  SAN_LEAK_ONLY="-fsanitize=address,leak"
+fi
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
+# Shared libraries built on this machine. Committed Linux .o/.so files are not used.
+build_mlp_plugin() {
+  mkdir -p benchmarks/integration/build
+  "$JINX" run benchmarks/mlp_bench.jnx --emit-c benchmarks/integration/build/mlp.c --force >/dev/null || return 1
+  "$CC" -std=c11 -O3 -fPIC -DJX_EXPORT_CAPTURE -Dmain=jx_mlp_main -c benchmarks/integration/build/mlp.c -o benchmarks/integration/build/mlp.o || return 1
+  "$CC" -std=c11 -O3 -fPIC -Wall -Wextra -Werror -c benchmarks/integration/jx_export.c -o benchmarks/integration/build/jx_export.o || return 1
+  "$CC" -shared benchmarks/integration/build/mlp.o benchmarks/integration/build/jx_export.o -o benchmarks/integration/build/libjinx_mlp.so -lm || return 1
+  sha256_file benchmarks/integration/build/libjinx_mlp.so > benchmarks/integration/build/libjinx_mlp.so.sha256
+}
 # cbuild <out> <src> [flags...]: compile+link one generated C file
 cbuild() {
   local out=$1 src=$2; shift 2
@@ -159,11 +183,11 @@ if cbuild "$T/sizes" "$T/sizes.c" -std=c11 -Wall -Wextra -Werror 2>"$T/ccerr" &&
 # AddressSanitizer + LeakSanitizer + UBSan on every runnable generated program
 san_ok=1; san_n=0
 echo 'int main(void){return 0;}' > "$T/sanprobe.c"
-if [ $MSVC -eq 0 ] && "$CC" -std=c11 -fsanitize=address,leak "$T/sanprobe.c" -o "$T/sanprobe" >/dev/null 2>&1; then
+if [ $MSVC -eq 0 ] && "$CC" -std=c11 $SAN_LEAK_ONLY "$T/sanprobe.c" -o "$T/sanprobe" >/dev/null 2>&1; then
   for f in examples/01_hello_tensor.jnx examples/02_mlp_fusion.jnx examples/03_attention.jnx examples/05_streaming_pipeline.jnx tests/ir/early_return_region.jnx tests/run/*.jnx; do
     case "$f" in *oob_runtime*|*negative_runtime*|*div_zero*|*mod_zero*|*div_overflow*|*nd_index_oob*) continue;; esac
     "$JINX" run $(ext "$f") "$f" --emit-c "$T/san.c" --force >/dev/null 2>&1
-    if ! cbuild "$T/san" "$T/san.c" -std=c11 -O1 -g -fsanitize=address,leak,undefined -fno-sanitize-recover=all 2>"$T/ccerr"; then san_ok=0; bad "sanitizer build $f"; cat "$T/ccerr"; continue; fi
+    if ! cbuild "$T/san" "$T/san.c" -std=c11 -O1 -g $SAN_LEAK -fno-sanitize-recover=all 2>"$T/ccerr"; then san_ok=0; bad "sanitizer build $f"; cat "$T/ccerr"; continue; fi
     if ! "$T/san$EXE" >/dev/null 2>"$T/sanerr"; then san_ok=0; bad "sanitizer errors $f"; grep -E 'ERROR|SUMMARY|runtime error' "$T/sanerr" | head -3; fi
     san_n=$((san_n+1))
   done
@@ -184,7 +208,7 @@ if grep -q '__attribute__' src/runtime.c; then bad "runtime.c contains GCC-speci
 # heap-tensor leak check: 1,000,000 iterations allocating temporaries + returned heap tensors
 run_ok tests/run/04_heap_leak_loop.jnx "$(printf '3e+06 [6.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]')"
 "$JINX" run tests/run/04_heap_leak_loop.jnx --emit-c "$T/leak.c" >/dev/null 2>&1
-if [ $MSVC -eq 0 ] && cbuild "$T/leak" "$T/leak.c" -std=c11 -O1 -g -fsanitize=address,leak 2>/dev/null; then
+if [ $MSVC -eq 0 ] && cbuild "$T/leak" "$T/leak.c" -std=c11 -O1 -g $SAN_LEAK_ONLY 2>/dev/null; then
   if "$T/leak$EXE" >/dev/null 2>"$T/asan"; then echo "PASS  leak  tests/run/04_heap_leak_loop.jnx: AddressSanitizer/LeakSanitizer reports no leaks or errors"; rt=$((rt+1)); else bad "sanitizer errors in leak loop"; cat "$T/asan"; fi
 else
   echo "SKIP  leak  sanitizer unavailable"
@@ -241,7 +265,7 @@ if [ $MSVC -eq 0 ] && [ "$EXE" = "" ]; then
   MT=$(mktemp -d)
   cat > "$T/fakecc.sh" <<'EOF'
 #!/bin/sh
-for d in "$TMPDIR"/jinx-run-*; do [ -d "$d" ] && stat -c '%a' "$d"; done > "$TMPDIR/modes.txt"
+for d in "$TMPDIR"/jinx-run-*; do [ -d "$d" ] && { stat -c '%a' "$d" 2>/dev/null || stat -f '%Lp' "$d"; }; done > "$TMPDIR/modes.txt"
 exit 1
 EOF
   chmod +x "$T/fakecc.sh"
@@ -319,8 +343,8 @@ int main(void) {
     return 0;
 }
 EOF
-  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,leak,undefined -fno-sanitize-recover=all "$T/abi.c" "$T/libmlp.so" -o "$T/abi" -lm 2>"$T/ccerr"; then
-    aout=$(LD_LIBRARY_PATH="$T" "$T/abi" 2>"$T/abierr" | tr -d '\r')
+  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror $SAN_LEAK -fno-sanitize-recover=all "$T/abi.c" "$T/libmlp.so" -o "$T/abi" -lm 2>"$T/ccerr"; then
+    aout=$(LD_LIBRARY_PATH="$T" DYLD_LIBRARY_PATH="$T" "$T/abi" 2>"$T/abierr" | tr -d '\r')
     if [ "$aout" = "validatie 0 4 4 3 3 2 7 9 run_ongeldig 7" ] && ! grep -q 'ERROR\|runtime error' "$T/abierr"; then echo "PASS  abi   jx_abi_validate_buf: geldig=0, NULL=4, dim<=0=3, dtype=2, bytes=7, overflow=9; jx_shared_run weigert ongeldige buffer zonder abort (ASan/UBSan schoon)"; rt=$((rt+1)); else bad "abi validatie: '$aout'"; cat "$T/abierr"; fi
   else bad "abi test build"; cat "$T/ccerr"; fi
 fi
@@ -386,7 +410,7 @@ int main(int argc, char **argv) {
 }
 EOF
   bash benchmarks/gguf/run_gguf_benchmark.sh >/dev/null 2>&1
-  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,leak,undefined -fno-sanitize-recover=all -I. "$T/gguf_test.c" runtime/jx_gguf.c -o "$T/gguf_test" -lm 2>"$T/ccerr"; then
+  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror $SAN_LEAK -fno-sanitize-recover=all -I. "$T/gguf_test.c" runtime/jx_gguf.c -o "$T/gguf_test" -lm 2>"$T/ccerr"; then
     gout=$("$T/gguf_test" benchmarks/gguf/build/mlp_test.gguf 2>"$T/gsan" | tr '\n' ' ')
     want="geldig=0 tensors=3 w1 type=1 elems=32768 magic=2 versie=3 afgekapt=5 kort=4 telling=8 sha256abc=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad "
     if [ "$gout" = "$want" ] && ! grep -q 'ERROR\|runtime error' "$T/gsan"; then echo "PASS  gguf  jx_gguf: echt GGUF v3 geladen; magic/versie/afkapping/telling-misbruik geweigerd; SHA-256 klopt (ASan/LSan/UBSan schoon)"; rt=$((rt+1)); else bad "gguf test: $gout"; cat "$T/gsan"; fi
@@ -436,7 +460,7 @@ gb_ok=1
 for f in examples/06_web_php.jnx examples/07_data_sql.jnx examples/08_json_js.jnx integrations/js_bridge.jnx; do
   "$JINX" run "$f" --emit-c "$T/gb.c" --force >/dev/null 2>&1 || { gb_ok=0; bad "emit-c $f"; continue; }
   cbuild "$T/gb" "$T/gb.c" -std=c11 -O2 -Wall -Wextra -Werror 2>"$T/ccerr" || { gb_ok=0; bad "strict C11 $f"; cat "$T/ccerr"; }
-  if [ $MSVC -eq 0 ] && cbuild "$T/gbs" "$T/gb.c" -std=c11 -O1 -g -fsanitize=address,leak,undefined -fno-sanitize-recover=all 2>/dev/null; then
+  if [ $MSVC -eq 0 ] && cbuild "$T/gbs" "$T/gb.c" -std=c11 -O1 -g $SAN_LEAK -fno-sanitize-recover=all 2>/dev/null; then
     "$T/gbs$EXE" >/dev/null 2>"$T/gberr" && ! grep -q 'ERROR\|runtime error' "$T/gberr" || { gb_ok=0; bad "sanitizer $f"; head -3 "$T/gberr"; }
   fi
 done
@@ -578,10 +602,11 @@ if [ -f /workspace/hackingcheck/check_jnx.py ]; then
   if python3 /workspace/hackingcheck/check_jnx.py "$T/n4hc.jnx" | grep -q 'KRITIEK.*fopen' && python3 /workspace/hackingcheck/check_jnx.py "$T/n4hc.jnx" | grep -q 'KRITIEK.*LoadLibraryW'; then echo "PASS  hack  N4: HackingCheck meldt fopen en LoadLibraryW als KRITIEK"; rt=$((rt+1)); else bad "N4 HackingCheck"; python3 /workspace/hackingcheck/check_jnx.py "$T/n4hc.jnx"; fi
 fi
 # W1: plugin-laden alleen via absoluut, gecanoniseerd pad zonder symlink en met SHA-256-pin
+if [ $MSVC -eq 0 ] && [ "$EXE" = "" ]; then build_mlp_plugin || bad "kon libjinx_mlp.so niet bouwen"; fi
 WLIB=$(realpath benchmarks/integration/build/libjinx_mlp.so 2>/dev/null)
 if [ -n "$WLIB" ] && [ -f "$WLIB" ]; then
   WHASH=$("$JINX" plugin-hash "$WLIB")
-  if [ "$WHASH" = "$(sha256sum "$WLIB" | cut -d' ' -f1)" ] && "$JINX" plugin-verify "$WLIB" --sha256 "$WHASH" | grep -q GELDIG; then echo "PASS  plug  W1: jinx plugin-verify accepteert absoluut, gecanoniseerd pad met juiste SHA-256-pin"; rt=$((rt+1)); else bad "W1 juiste pin"; fi
+  if [ "$WHASH" = "$(sha256_file "$WLIB")" ] && "$JINX" plugin-verify "$WLIB" --sha256 "$WHASH" | grep -q GELDIG; then echo "PASS  plug  W1: jinx plugin-verify accepteert absoluut, gecanoniseerd pad met juiste SHA-256-pin"; rt=$((rt+1)); else bad "W1 juiste pin"; fi
   ln -sf "$WLIB" "$T/wlink.so"
   if ! "$JINX" plugin-verify benchmarks/integration/build/libjinx_mlp.so --sha256 "$WHASH" >/dev/null 2>"$T/werr" && grep -q relatief "$T/werr" && ! "$JINX" plugin-verify "$WLIB" --sha256 "$(printf '0%.0s' $(seq 64))" >/dev/null 2>&1 && ! "$JINX" plugin-verify "$WLIB" >/dev/null 2>&1 && ! "$JINX" plugin-verify "$T/wlink.so" --sha256 "$WHASH" >/dev/null 2>&1 && ! "$JINX" plugin-verify "$(dirname "$WLIB")/../build/libjinx_mlp.so" --sha256 "$WHASH" >/dev/null 2>&1; then echo "PASS  plug  W1: relatief pad, foute pin, ontbrekende pin, symlink en niet-canoniek pad (..) worden geweigerd"; rt=$((rt+1)); else bad "W1 negatieve gevallen"; fi
 else
@@ -600,7 +625,8 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I. "$T/pl.c" runtime/jx_plugin_load.c -o "$T/pl" -ldl 2>"$T/ccerr"; then
+  DL=""; [ "$OS" = Darwin ] || DL="-ldl"
+  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I. "$T/pl.c" runtime/jx_plugin_load.c -o "$T/pl" $DL 2>"$T/ccerr"; then
     "$T/pl" "$WLIB" "$WHASH" >/dev/null 2>"$T/plerr"; r0=$?
     "$T/pl" ./benchmarks/integration/build/libjinx_mlp.so "$WHASH" >/dev/null 2>&1; r1=$?
     "$T/pl" libjinx_mlp.so "$WHASH" >/dev/null 2>&1; r2=$?
@@ -609,7 +635,8 @@ EOF
     "$T/pl" "$T/wlink.so" "$WHASH" >/dev/null 2>&1; r5=$?
     if [ $r0 -eq 0 ] && [ $r1 -eq 1 ] && [ $r2 -eq 1 ] && [ $r3 -eq 5 ] && [ $r4 -eq 4 ] && [ $r5 -eq 2 ] && ! grep -q 'ERROR\|runtime error' "$T/plerr"; then echo "PASS  plug  W1: C11-lader jx_plugin_load_verified laadt alleen absoluut + juiste pin; relatief/kale naam/foute pin/geen pin/symlink geweigerd (ASan/UBSan schoon)"; rt=$((rt+1)); else bad "W1 C-lader (rc $r0 $r1 $r2 $r3 $r4 $r5)"; cat "$T/ccerr" "$T/plerr"; fi
   else bad "W1 C-lader bouwen"; cat "$T/ccerr"; fi
-  if gcc -std=gnu11 -O2 -Wall -Wextra -Werror benchmarks/integration/bench_native.c benchmarks/integration/build/mlp.o benchmarks/integration/build/jx_export.o runtime/jx_plugin_load.c -o "$T/bn" -ldl -lm 2>"$T/ccerr" && (cd benchmarks/integration && "$T/bn" plugin_load 2 2>/dev/null | grep -qF '[-0.484567265835795, -0.446649884426798, -4344.68062468107]') && ! grep -q 'dlopen(' benchmarks/integration/bench_native.c benchmarks/integration/bench_transport.c; then echo "PASS  plug  W1: bench_native laadt de plugin via de geverifieerde lader (geen directe dlopen meer), checksum gelijk"; rt=$((rt+1)); else bad "W1 bench_native"; cat "$T/ccerr"; fi
+  DL=""; [ "$OS" = Darwin ] || DL="-ldl"
+  if "$CC" -std=gnu11 -O2 -Wall -Wextra -Werror benchmarks/integration/bench_native.c benchmarks/integration/build/mlp.o benchmarks/integration/build/jx_export.o runtime/jx_plugin_load.c -o "$T/bn" $DL -lm 2>"$T/ccerr" && (cd benchmarks/integration && "$T/bn" plugin_load 2 2>/dev/null | grep -qF '[-0.484567265835795, -0.446649884426798, -4344.68062468107]') && ! grep -q 'dlopen(' benchmarks/integration/bench_native.c benchmarks/integration/bench_transport.c; then echo "PASS  plug  W1: bench_native laadt de plugin via de geverifieerde lader (geen directe dlopen meer), checksum gelijk"; rt=$((rt+1)); else bad "W1 bench_native"; cat "$T/ccerr"; fi
 fi
 # B1/B2/B3: HTTP-benchmarkserver
 if [ -f benchmarks/integration/build/libjinx_mlp.so ] && command -v python3 >/dev/null 2>&1; then
@@ -742,7 +769,7 @@ g64_ok=1
 for f in examples/09_style_css_html.jnx examples/10_http_curl_client.jnx examples/11_config_regex_shell.jnx "$T/gb64_extra.jnx" "$T/gb64_redos.jnx"; do
   "$JINX" run "$f" --emit-c "$T/g64.c" --force >/dev/null 2>&1 || { g64_ok=0; bad "emit-c $f"; continue; }
   cbuild "$T/g64" "$T/g64.c" -std=c11 -O2 -Wall -Wextra -Werror 2>"$T/ccerr" || { g64_ok=0; bad "strict C11 $f"; cat "$T/ccerr"; }
-  if [ $MSVC -eq 0 ] && cbuild "$T/g64s" "$T/g64.c" -std=c11 -O1 -g -fsanitize=address,leak,undefined -fno-sanitize-recover=all 2>/dev/null; then
+  if [ $MSVC -eq 0 ] && cbuild "$T/g64s" "$T/g64.c" -std=c11 -O1 -g $SAN_LEAK -fno-sanitize-recover=all 2>/dev/null; then
     "$T/g64s$EXE" >/dev/null 2>"$T/g64err" && ! grep -q 'ERROR\|runtime error' "$T/g64err" || { g64_ok=0; bad "sanitizer $f"; head -3 "$T/g64err"; }
   fi
 done
@@ -896,8 +923,8 @@ int main(void) {
     return 0;
 }
 EOF
-  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,leak,undefined -fno-sanitize-recover=all "$T/n9.c" "$T/liboob.so" -o "$T/n9" -lm 2>"$T/ccerr"; then
-    n9out=$(LD_LIBRARY_PATH="$T" "$T/n9" 2>"$T/n9err" | tr -d '\r')
+  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror $SAN_LEAK -fno-sanitize-recover=all "$T/n9.c" "$T/liboob.so" -o "$T/n9" -lm 2>"$T/ccerr"; then
+    n9out=$(LD_LIBRARY_PATH="$T" DYLD_LIBRARY_PATH="$T" "$T/n9" 2>"$T/n9err" | tr -d '\r')
     if [ "$n9out" = "ver=1001 rc=11 has_msg=1 bad_ver=1 bad_sz=1" ] && ! grep -q 'ERROR\|runtime error' "$T/n9err"; then
       echo "PASS  abi   N9/N15: shared library vangt OOB-fout af zonder abort() (rc=11, ASan/LSan schoon) en weigert foute abi_version/struct_size (rc=1)"
       rt=$((rt+1))
@@ -936,7 +963,7 @@ int main(void) {
 }
 EOF
   if "$CC" -std=c11 -O2 -Wall -Wextra -Werror -pthread -I. "$T/n10.c" benchmarks/integration/build/libjinx_mlp.so -o "$T/n10" -lm 2>"$T/ccerr"; then
-    n10out=$(LD_LIBRARY_PATH="benchmarks/integration/build" "$T/n10" | tr -d '\r')
+    n10out=$(LD_LIBRARY_PATH="benchmarks/integration/build" DYLD_LIBRARY_PATH="benchmarks/integration/build" "$T/n10" | tr -d '\r')
     if [ "$n10out" = "n10_fail=0" ]; then echo "PASS  thr   N10: 4 gelijktijdige threads op libjinx_mlp.so (24 aanroepen) zonder stdout- of heap-race"; rt=$((rt+1)); else bad "N10 thread test: '$n10out'"; fi
   else bad "N10 build"; cat "$T/ccerr"; fi
 fi
