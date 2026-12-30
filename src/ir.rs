@@ -318,7 +318,11 @@ impl<'a> Lower<'a> {
                 if matches!(t, Ty::Unknown) && (self.dim_values.contains_key(n) || self.is_dim(n)) { return mk(IrExprKind::Var(n.clone()), Ty::Scalar(Sc::Dim)); }
                 mk(IrExprKind::Var(n.clone()), t)
             }
-            ExprKind::Unary { op, expr } => { let x = self.expr(expr); let t = x.ty.clone(); mk(IrExprKind::Unary(*op, Box::new(x)), t) }
+            ExprKind::Unary { op, expr } => {
+                let x = self.expr(expr);
+                let t = if matches!(op, UnOp::Not) { Ty::Scalar(Sc::Bool) } else { x.ty.clone() };
+                mk(IrExprKind::Unary(*op, Box::new(x)), t)
+            }
             ExprKind::Range { start, end } => { let mut ab = self.seq([start.as_ref(), end.as_ref()].into_iter()); let b = ab.pop().unwrap_or_else(unknown_ir); let a = ab.pop().unwrap_or_else(unknown_ir);  mk(IrExprKind::Range(Box::new(a), Box::new(b)), Ty::Scalar(Sc::Other("range".into()))) }
             ExprKind::Try(x) => {
                 // `e?` propagates an error by returning it from the enclosing function.
@@ -586,6 +590,9 @@ fn bin_ty(op: BinOp, l: &Ty, r: &Ty) -> Ty {
             return Ty::Tensor { dtype: dtype.clone(), shape, dev: *dev, layout: *layout };
         }
         return Ty::Unknown;
+    }
+    if matches!(op, BinOp::And | BinOp::Or) {
+        return Ty::Scalar(Sc::Bool);
     }
     if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) {
         // elementwise tensor comparison yields a tensor<bool> of the same shape

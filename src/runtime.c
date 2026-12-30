@@ -1099,6 +1099,21 @@ static inline jx_str jx_web_alloc_str(size_t n) {
     return r;
 }
 
+/* string concatenation (a + b) and byte-exact equality (a == b / a != b).
+   The concat result is a heap string managed by the heap tracker; str bindings count as
+   roots (see roots_of in codegen), so they are not freed too early and do not leak. */
+static inline jx_str jx_str_concat(jx_str a, jx_str b) {
+    if (a.len > (size_t)PTRDIFF_MAX - b.len) jx_fail("string + : resultaat te groot");
+    jx_str out = jx_web_alloc_str(a.len + b.len);
+    char *d = (char *)out.ptr;
+    if (a.len) memcpy(d, a.ptr, a.len);
+    if (b.len) memcpy(d + a.len, b.ptr, b.len);
+    return out;
+}
+static inline bool jx_str_eq(jx_str a, jx_str b) {
+    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);
+}
+
 static inline bool jx_web_has_ctl(jx_str s) {
     for (size_t i = 0; i < s.len; i++) {
         unsigned char c = (unsigned char)s.ptr[i];

@@ -805,7 +805,16 @@ impl Checker {
                 self.err(e.span, format!("unknown variable '{}'", n));
                 Val::unknown()
             }
-            ExprKind::Unary { expr, .. } => { let v = self.expr(expr); self.check_result_operand(&v, expr.span, "operand of a unary operator"); v }
+            ExprKind::Unary { op, expr } => {
+                let v = self.expr(expr);
+                self.check_result_operand(&v, expr.span, "operand of a unary operator");
+                if matches!(op, UnOp::Not) {
+                    if !matches!(v.ty, Ty::Scalar(Sc::Bool) | Ty::Scalar(Sc::Other(_)) | Ty::Unknown) {
+                        self.err(e.span, format!("operand of '!' must be bool, found {}", v.ty.show()));
+                    }
+                    Val { ty: Ty::Scalar(Sc::Bool), origin: v.origin }
+                } else { v }
+            }
             ExprKind::Range { start, end } => { let _ = self.expr(start); let _ = self.expr(end); Val::new(Ty::Scalar(Sc::Other("range".into()))) }
             ExprKind::Try(x) => {
                 let v = self.expr(x);
@@ -1208,6 +1217,13 @@ impl Checker {
 
     fn binary(&mut self, op: BinOp, l: &Ty, r: &Ty, span: Span) -> Ty {
         use BinOp::*;
+        // && and || are scalar logical operators: both operands must be bool, result is bool.
+        if op == And || op == Or {
+            let boollike = |t: &Ty| matches!(t, Ty::Scalar(Sc::Bool) | Ty::Scalar(Sc::Other(_)) | Ty::Unknown);
+            if !boollike(l) { self.err(span, format!("operand of '{}' must be bool, found {}", op.sym(), l.show())); }
+            if !boollike(r) { self.err(span, format!("operand of '{}' must be bool, found {}", op.sym(), r.show())); }
+            return Ty::Scalar(Sc::Bool);
+        }
         let cmp = matches!(op, Eq | Ne | Lt | Gt | Le | Ge);
         if op == MatMul {
             let dev = self.check_devices(l, r, span, "@");
@@ -1278,7 +1294,7 @@ impl Checker {
                     match Sc::combine(x, y) {
                         Some(t) => Ty::Scalar(t),
                         None => {
-                            if matches!(x, Sc::Str) && op == Add { return Ty::Scalar(Sc::Str); }
+                            if matches!(x, Sc::Str) && matches!(y, Sc::Str) && op == Add { return Ty::Scalar(Sc::Str); }
                             self.err(span, format!("type mismatch: cannot apply '{}' to {} and {}{}", op.sym(), x.show(), y.show(), if x.is_floatlike() || y.is_floatlike() { " (cast explicitly with 'as')" } else { "" }));
                             Ty::Scalar(x.clone())
                         }

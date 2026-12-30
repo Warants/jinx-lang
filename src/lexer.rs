@@ -14,6 +14,7 @@ pub enum Tok {
     Plus, Minus, Star, Slash, Percent,
     Assign, PlusEq, MinusEq, StarEq, SlashEq,
     Eq, Ne, Lt, Gt, Le, Ge,
+    And, Or, Not,
     Eof,
 }
 
@@ -102,11 +103,14 @@ impl Lexer {
                     ('!', Some('=')) => { eat2(&mut self); Tok::Ne }
                     ('<', Some('=')) => { eat2(&mut self); Tok::Le }
                     ('>', Some('=')) => { eat2(&mut self); Tok::Ge }
+                    ('&', Some('&')) => { eat2(&mut self); Tok::And }
+                    ('|', Some('|')) => { eat2(&mut self); Tok::Or }
                     _ => match c {
                         '@' => Tok::At, '(' => Tok::LParen, ')' => Tok::RParen, '{' => Tok::LBrace, '}' => Tok::RBrace,
                         '[' => Tok::LBracket, ']' => Tok::RBracket, ',' => Tok::Comma, ':' => Tok::Colon, ';' => Tok::Semi,
                         '.' => Tok::Dot, '?' => Tok::Question, '+' => Tok::Plus, '-' => Tok::Minus, '*' => Tok::Star,
                         '/' => Tok::Slash, '%' => Tok::Percent, '=' => Tok::Assign, '<' => Tok::Lt, '>' => Tok::Gt,
+                        '!' => Tok::Not,
                         _ => return Err((span, format!("unexpected character '{}'", c))),
                     },
                 }

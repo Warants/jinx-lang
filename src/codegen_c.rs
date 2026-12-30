@@ -184,7 +184,7 @@ fn scalar_is_unsigned(t: &Ty) -> bool {
 }
 
 fn op_code(op: BinOp) -> Option<i32> {
-    Some(match op { BinOp::Add => 0, BinOp::Sub => 1, BinOp::Mul => 2, BinOp::Div => 3, BinOp::Rem => 4, BinOp::Eq => 5, BinOp::Ne => 6, BinOp::Lt => 7, BinOp::Le => 8, BinOp::Gt => 9, BinOp::Ge => 10, BinOp::MatMul => return None })
+    Some(match op { BinOp::Add => 0, BinOp::Sub => 1, BinOp::Mul => 2, BinOp::Div => 3, BinOp::Rem => 4, BinOp::Eq => 5, BinOp::Ne => 6, BinOp::Lt => 7, BinOp::Le => 8, BinOp::Gt => 9, BinOp::Ge => 10, BinOp::MatMul => return None, BinOp::And => return None, BinOp::Or => return None })
 }
 
 impl CGen {
@@ -734,6 +734,14 @@ impl CGen {
                         (true, true) => format!("jx_ewise({}, {}, {})", x, y, code),
                         (true, false) => format!("jx_scalar_r({}, (double)({}), (int64_t)({}), {})", x, y, y, code),
                         _ => format!("jx_scalar_l((double)({}), (int64_t)({}), {}, {})", x, x, y, code),
+                    };
+                }
+                if matches!(a.ty, Ty::Scalar(Sc::Str)) && matches!(b.ty, Ty::Scalar(Sc::Str)) {
+                    return match *op {
+                        BinOp::Add => format!("jx_str_concat({}, {})", x, y),
+                        BinOp::Eq => format!("jx_str_eq({}, {})", x, y),
+                        BinOp::Ne => format!("(!jx_str_eq({}, {}))", x, y),
+                        _ => { self.errors.push(format!("operator '{}' is not supported for strings", op.sym())); "false".to_string() }
                     };
                 }
                 self.scalar_binop(*op, &x, &y, &a.ty, &b.ty)

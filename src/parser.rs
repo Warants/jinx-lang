@@ -429,11 +429,13 @@ impl Parser {
         let mut chain_len = 0u32;
         loop {
             let (op, prec) = match self.peek() {
-                Tok::Eq => (BinOp::Eq, 1), Tok::Ne => (BinOp::Ne, 1), Tok::Lt => (BinOp::Lt, 1),
-                Tok::Gt => (BinOp::Gt, 1), Tok::Le => (BinOp::Le, 1), Tok::Ge => (BinOp::Ge, 1),
-                Tok::Plus => (BinOp::Add, 2), Tok::Minus => (BinOp::Sub, 2),
-                Tok::Star => (BinOp::Mul, 3), Tok::Slash => (BinOp::Div, 3), Tok::Percent => (BinOp::Rem, 3),
-                Tok::At if matches!(self.peek_at(1), Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::LParen | Tok::LBracket | Tok::Kw("unsafe")) => (BinOp::MatMul, 4),
+                Tok::Or => (BinOp::Or, 1),
+                Tok::And => (BinOp::And, 2),
+                Tok::Eq => (BinOp::Eq, 3), Tok::Ne => (BinOp::Ne, 3), Tok::Lt => (BinOp::Lt, 3),
+                Tok::Gt => (BinOp::Gt, 3), Tok::Le => (BinOp::Le, 3), Tok::Ge => (BinOp::Ge, 3),
+                Tok::Plus => (BinOp::Add, 4), Tok::Minus => (BinOp::Sub, 4),
+                Tok::Star => (BinOp::Mul, 5), Tok::Slash => (BinOp::Div, 5), Tok::Percent => (BinOp::Rem, 5),
+                Tok::At if matches!(self.peek_at(1), Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::LParen | Tok::LBracket | Tok::Kw("unsafe")) => (BinOp::MatMul, 6),
                 _ => break,
             };
             if prec < min_prec { break; }
@@ -458,6 +460,10 @@ impl Parser {
         if self.eat(&Tok::Minus) {
             let expr = self.unary()?;
             return Ok(Expr { kind: ExprKind::Unary { op: UnOp::Neg, expr: Box::new(expr) }, span });
+        }
+        if self.eat(&Tok::Not) {
+            let expr = self.unary()?;
+            return Ok(Expr { kind: ExprKind::Unary { op: UnOp::Not, expr: Box::new(expr) }, span });
         }
         self.postfix()
     }
@@ -660,5 +666,6 @@ pub fn describe(t: &Tok) -> String {
         Tok::Slash => "'/'".into(), Tok::Percent => "'%'".into(), Tok::Assign => "'='".into(), Tok::PlusEq => "'+='".into(),
         Tok::MinusEq => "'-='".into(), Tok::StarEq => "'*='".into(), Tok::SlashEq => "'/='".into(), Tok::Eq => "'=='".into(),
         Tok::Ne => "'!='".into(), Tok::Lt => "'<'".into(), Tok::Gt => "'>'".into(), Tok::Le => "'<='".into(), Tok::Ge => "'>='".into(),
+        Tok::And => "'&&'".into(), Tok::Or => "'||'".into(), Tok::Not => "'!'".into(),
     }
 }

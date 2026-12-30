@@ -29,25 +29,53 @@ static NSString *const kJXMetalSource =
      "                          constant uint4 &dims [[buffer(3)]],\n"
      "                          uint2 tid [[thread_position_in_threadgroup]],\n"
      "                          uint2 gid [[thread_position_in_grid]]) {\n"
-     "    threadgroup float As[16][16];\n"
-     "    threadgroup float Bs[16][16];\n"
+     "    threadgroup float As[64][16];\n"
+     "    threadgroup float Bs[16][64];\n"
      "    uint M = dims.x;\n"
      "    uint N = dims.y;\n"
      "    uint K = dims.z;\n"
-     "    uint row = gid.y;\n"
-     "    uint col = gid.x;\n"
-     "    float acc = 0.0f;\n"
+     "    uint tile_row = (gid.y / 16u) * 64u;\n"
+     "    uint tile_col = (gid.x / 16u) * 64u;\n"
+     "    uint lane = tid.y * 16u + tid.x;\n"
+     "    uint r0 = tid.y * 4u;\n"
+     "    uint c0 = tid.x * 4u;\n"
+     "    float acc[4][4];\n"
+     "    for (uint r = 0; r < 4u; r++) { for (uint c = 0; c < 4u; c++) { acc[r][c] = 0.0f; } }\n"
      "    uint tiles = (K + 15u) / 16u;\n"
      "    for (uint t = 0; t < tiles; t++) {\n"
-     "        uint aCol = t * 16u + tid.x;\n"
-     "        uint bRow = t * 16u + tid.y;\n"
-     "        As[tid.y][tid.x] = (row < M && aCol < K) ? A[row * K + aCol] : 0.0f;\n"
-     "        Bs[tid.y][tid.x] = (bRow < K && col < N) ? B[bRow * N + col] : 0.0f;\n"
+     "        uint k_base = t * 16u;\n"
+     "        for (uint i = lane; i < 1024u; i += 256u) {\n"
+     "            uint r = i / 16u;\n"
+     "            uint c = i % 16u;\n"
+     "            uint arow = tile_row + r;\n"
+     "            uint acol = k_base + c;\n"
+     "            As[r][c] = (arow < M && acol < K) ? A[arow * K + acol] : 0.0f;\n"
+     "        }\n"
+     "        for (uint i = lane; i < 1024u; i += 256u) {\n"
+     "            uint r = i / 64u;\n"
+     "            uint c = i % 64u;\n"
+     "            uint brow = k_base + r;\n"
+     "            uint bcol = tile_col + c;\n"
+     "            Bs[r][c] = (brow < K && bcol < N) ? B[brow * N + bcol] : 0.0f;\n"
+     "        }\n"
      "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-     "        for (uint kk = 0; kk < 16u; kk++) acc += As[tid.y][kk] * Bs[kk][tid.x];\n"
+     "        for (uint kk = 0; kk < 16u; kk++) {\n"
+     "            float a[4];\n"
+     "            float b[4];\n"
+     "            for (uint r = 0; r < 4u; r++) { a[r] = As[r0 + r][kk]; }\n"
+     "            for (uint c = 0; c < 4u; c++) { b[c] = Bs[kk][c0 + c]; }\n"
+     "            for (uint r = 0; r < 4u; r++) { for (uint c = 0; c < 4u; c++) { acc[r][c] += a[r] * b[c]; } }\n"
+     "        }\n"
      "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
      "    }\n"
-     "    if (row < M && col < N) C[row * N + col] = acc;\n"
+     "    for (uint r = 0; r < 4u; r++) {\n"
+     "        uint orow = tile_row + r0 + r;\n"
+     "        if (orow >= M) { continue; }\n"
+     "        for (uint c = 0; c < 4u; c++) {\n"
+     "            uint ocol = tile_col + c0 + c;\n"
+     "            if (ocol < N) { C[orow * N + ocol] = acc[r][c]; }\n"
+     "        }\n"
+     "    }\n"
      "}\n";
 
 typedef struct {
@@ -207,8 +235,8 @@ int jx_gpu_matmul_f32(const float *A, const float *B, float *C, int M, int N, in
         [enc setBuffer:bc offset:0 atIndex:2];
         [enc setBytes:dims length:sizeof(dims) atIndex:3];
 
-        NSUInteger gx = ((NSUInteger)N + 15u) / 16u;
-        NSUInteger gy = ((NSUInteger)M + 15u) / 16u;
+        NSUInteger gx = ((NSUInteger)N + 63u) / 64u;
+        NSUInteger gy = ((NSUInteger)M + 63u) / 64u;
         MTLSize groups = MTLSizeMake(gx, gy, 1);
         MTLSize group = MTLSizeMake(16, 16, 1);
         [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];

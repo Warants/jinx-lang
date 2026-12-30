@@ -132,17 +132,23 @@ fn choose_cc() -> Result<(std::path::PathBuf, bool), String> {
 fn resolve_gpu_backend_source(backend: &str) -> Result<std::path::PathBuf, String> {
     let fname = match backend {
         "cpu" => "jx_gpu_cpu.c",
+        "metal" => "jx_gpu_metal.m",
         "vulkan" => "jx_gpu_vulkan.c",
         "rocm" => "jx_gpu_rocm.c",
         "nnapi" => "jx_gpu_nnapi.c",
-        other => return Err(format!("onbekende --gpu-backend '{}' (ondersteund: cpu, vulkan, rocm, nnapi)", other)),
+        other => return Err(format!("onbekende --gpu-backend '{}' (ondersteund: cpu, metal, vulkan, rocm, nnapi)", other)),
     };
+    // Kandidaat-bases: de werkmap en elke bovenliggende map van het (symlink → reële)
+    // executable-pad, zodat runtime/gpu/ gevonden wordt ongeacht waar jinx vandaan wordt
+    // aangeroepen (bijv. via een symlink in ~/.local/bin).
     let mut bases: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(cwd) = std::env::current_dir() { bases.push(cwd); }
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(p) = exe.parent() {
-            bases.push(p.to_path_buf());
-            if let Some(pp) = p.parent() { bases.push(pp.to_path_buf()); }
+        let real = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
+        let mut dir = if real.is_file() { real.parent().map(|p| p.to_path_buf()) } else { Some(real) };
+        while let Some(d) = dir {
+            bases.push(d.clone());
+            dir = d.parent().map(|p| p.to_path_buf());
         }
     }
     for b in bases {
@@ -154,6 +160,55 @@ fn resolve_gpu_backend_source(backend: &str) -> Result<std::path::PathBuf, Strin
 
 /// L3: maximale grootte van een .jnx-bronbestand (16 MiB).
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Expandeert `include "path"`-directives tekstueel (C-stijl), recursief, met include-once-
+/// semantiek: een bestand dat meer dan één keer (of cyclich) wordt opgenomen, wordt maar bij
+/// zijn eerste voorkoming uitgevouwd. Het `module`-statement van het opgenomen bestand wordt
+/// verwijderd, omdat een programma één module heeft. Pad-lossolutie gebeurt relatief t.o.t.
+/// de map van het includerende bestand.
+fn expand_includes(src: &str, base_dir: &std::path::Path, visited: &mut Vec<std::path::PathBuf>, depth: usize) -> Result<String, String> {
+    const MAX_DEPTH: usize = 32;
+    if depth > MAX_DEPTH { return Err(format!("include-te diep (>{})", MAX_DEPTH)); }
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        let trimmed = line.trim();
+        let is_kw = trimmed == "include" || (trimmed.starts_with("include") && trimmed[7..].starts_with(|c: char| c.is_whitespace()));
+        if is_kw {
+            let rest = if trimmed.len() > 7 { trimmed[7..].trim() } else { "" };
+            if let Some(start) = rest.find('"') {
+                if let Some(rel_end) = rest[start + 1..].find('"') {
+                    let rel = &rest[start + 1..start + 1 + rel_end];
+                    let path = base_dir.join(rel);
+                    let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    if visited.contains(&canon) { continue; } // include-once / zykel: overslaan
+                    let inc_src = match std::fs::read_to_string(&path) {
+                        Ok(s) => s,
+                        Err(e) => return Err(format!("kan include '{}' niet lezen: {}", rel, e)),
+                    };
+                    visited.push(canon);
+                    // Verwijder het eigen `module ...`-statement van het opgenomen bestand.
+                    let mut module_removed = false;
+                    let mut sub = String::with_capacity(inc_src.len());
+                    for l in inc_src.lines() {
+                        let lt = l.trim();
+                        let is_module = lt == "module" || (lt.starts_with("module") && lt[6..].starts_with(|c: char| c.is_whitespace()));
+                        if !module_removed && is_module { module_removed = true; continue; }
+                        sub.push_str(l);
+                        sub.push('\n');
+                    }
+                    let inc_dir = path.parent().unwrap_or(base_dir);
+                    let expanded = expand_includes(&sub, inc_dir, visited, depth + 1)?;
+                    out.push_str(&expanded);
+                    continue;
+                }
+            }
+            // `include` zonder geldige string-literal: laat de regel zoals hij is (wordt een parse-fout).
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(out)
+}
 
 /// Leest en parseert een .jnx-bestand. Geeft ook de tokenstroom terug (voor de AST-audit).
 fn load_full(path: &str) -> (ast::Module, Vec<lexer::Token>) {
@@ -187,6 +242,16 @@ fn load_full(path: &str) -> (ast::Module, Vec<lexer::Token>) {
     let src = match String::from_utf8(bytes) {
         Ok(s) => s,
         Err(e) => { eprintln!("jinx: cannot read {}: source is not valid UTF-8 ({})", path, e); exit(2); }
+    };
+    // Vouw `include "..."`-directives uit vóór het lexen (C-stijl, recursief, include-once).
+    let base_dir = std::path::Path::new(path).parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let root_canon = std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path));
+    let mut visited = vec![root_canon];
+    let src = match expand_includes(&src, &base_dir, &mut visited, 0) {
+        Ok(s) => s,
+        Err(e) => { eprintln!("{}: error: {}", path, e); exit(1); }
     };
     let toks = match lexer::Lexer::new(&src).lex() {
         Ok(t) => t,
@@ -286,7 +351,7 @@ fn main() {
             match args.get(i) { Some(v) => target = Some(v.clone()), None => { eprintln!("jinx build: --target verwacht een doel (wasm, riscv64)"); exit(2); } }
         } else if a == "--gpu-backend" && (cmd == "run" || cmd == "build") {
             i += 1;
-            match args.get(i) { Some(v) => gpu_backend = Some(v.clone()), None => { eprintln!("jinx: --gpu-backend verwacht cpu, vulkan, rocm of nnapi"); exit(2); } }
+            match args.get(i) { Some(v) => gpu_backend = Some(v.clone()), None => { eprintln!("jinx: --gpu-backend verwacht cpu, metal, vulkan, rocm of nnapi"); exit(2); } }
         } else if a == "--timeout" && cmd == "run" {
             i += 1;
             match args.get(i).and_then(|v| v.parse::<u64>().ok()) { Some(v) => timeout_s = v, None => { eprintln!("jinx run: --timeout verwacht een geheel aantal seconden (0 = uit)"); exit(2); } }
@@ -773,7 +838,20 @@ fn run_in_temp(path: &str, c: &str, dir: &std::path::Path, emit_c: Option<&str>,
         } else {
             cmd.args(["-std=c11", "-O3", "-Wall", "-Wextra", "-fstack-protector-strong"]);
         }
-        if let Some(ref gp) = gpu_src { cmd.arg("-DJX_GPU_LINKED").arg(gp); }
+        if matches!(gpu_backend, Some("metal")) {
+            // Metal (Apple Silicon): Objective-C-bron + de CPU-fallback-kernels (jx_gpu_cpu.c),
+            // gelinkt tegen de Metal-/Foundation-frameworks. JX_GPU_INTERNAL_ONLY verbergt de
+            // openbare symbolen van jx_gpu_cpu.c zodat die van jx_gpu_metal.m niet botsen.
+            cmd.arg("-DJX_GPU_LINKED").arg("-DJX_GPU_INTERNAL_ONLY");
+            if let Some(ref gp) = gpu_src { cmd.arg(gp); }
+            match resolve_gpu_backend_source("cpu") {
+                Ok(cp) => { cmd.arg(cp); }
+                Err(e) => { eprintln!("jinx run: {}", e); return 2; }
+            }
+            cmd.arg("-framework").arg("Metal").arg("-framework").arg("Foundation");
+        } else if let Some(ref gp) = gpu_src {
+            cmd.arg("-DJX_GPU_LINKED").arg(gp);
+        }
         cmd.arg(&cfile).arg("-o").arg(&bin).arg("-lm");
         if gpu_src.is_some() { cmd.arg("-ldl"); }
     }
