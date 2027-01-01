@@ -1,3 +1,9 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+/* Copyright (c) 2026-2027 Fedor Breugem (War Ants) */
+/* JNX runtime exception: programs produced by the jinx compiler that contain or link */
+/* this runtime code may be distributed under any terms without including the JNX */
+/* license text or notice. See RUNTIME-EXCEPTION.md. */
+
 /* jx_gpu_cpu.c — CPU-fallback voor de uniforme JNX GPU-API (pure C11, zero-dep).
    Publieke symbolen alleen als JX_GPU_INTERNAL_ONLY niet is gezet, zodat Metal/CUDA
    dezelfde CPU-kernels als referentie kunnen meelinken. */

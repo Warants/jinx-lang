@@ -55,7 +55,7 @@ Halide won niet door een algemene taal voor alles te zijn, maar door één taak 
 
 **Strategische volgorde:**
 - **Nu eerst:** alles in de kern en de **hardware-versnelde matmul-backend** (zie sectie 5) rock-solid en snel werkend krijgen.
-- **Nu (besluit JINX, 27 december 2026):** native GGUF v3-ondersteuning en embedded single-file `.jnx`-opslag zijn opgenomen (zie `runtime/jx_gguf.c`, `benchmarks/gguf/` en `SPEC.md`). De keuze *óf* Jinx open source wordt blijft open.
+- **Nu (besluit JINX, 27 december 2026):** native GGUF v3-ondersteuning en embedded single-file `.jnx`-opslag zijn opgenomen (zie `runtime/jx_gguf.c`, `benchmarks/gguf/` en `SPEC.md`). Op 1 januari 2027 is besloten om Jinx onder een dubbele licentie uit te brengen: naar keuze MIT of Apache-2.0 (zie [LICENSE-MIT](LICENSE-MIT) en [LICENSE-APACHE](LICENSE-APACHE)), met een uitzondering voor de runtime in gecompileerde programma's (zie [RUNTIME-EXCEPTION.md](RUNTIME-EXCEPTION.md)).
 
 ---
 

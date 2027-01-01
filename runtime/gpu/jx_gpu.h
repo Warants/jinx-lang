@@ -1,3 +1,9 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+/* Copyright (c) 2026-2027 Fedor Breugem (War Ants) */
+/* JNX runtime exception: programs produced by the jinx compiler that contain or link */
+/* this runtime code may be distributed under any terms without including the JNX */
+/* license text or notice. See RUNTIME-EXCEPTION.md. */
+
 /* jx_gpu.h — uniforme, zero-dependency GPU-API voor JNX (pure C-ABI).
    Backends: "metal" (Apple Silicon), "cuda" (NVIDIA), "cpu-fallback".
    Matrices zijn row-major float32:

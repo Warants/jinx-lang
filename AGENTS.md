@@ -128,3 +128,11 @@ These were checked against the current compiler:
 - [SPEC.md](SPEC.md) — language rules, regions, dimensions, the container format, and the comparison scope (C++, Rust, Blood, Python).
 - [examples/](examples/) — the reference programs above.
 - `tests/run_tests.sh` — the acceptance suite. Run it after changing the compiler.
+
+## License
+
+JNX is licensed under your choice of the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE) (`MIT OR Apache-2.0`).
+
+Copyright (c) 2026-2027 Fedor Breugem (War Ants)
+
+Programs produced by the `jinx` compiler that contain or link JNX runtime code may be distributed under any terms without including the JNX license text or notice. See [RUNTIME-EXCEPTION.md](RUNTIME-EXCEPTION.md).

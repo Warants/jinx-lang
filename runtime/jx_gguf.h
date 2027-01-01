@@ -1,3 +1,9 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+/* Copyright (c) 2026-2027 Fedor Breugem (War Ants) */
+/* JNX runtime exception: programs produced by the jinx compiler that contain or link */
+/* this runtime code may be distributed under any terms without including the JNX */
+/* license text or notice. See RUNTIME-EXCEPTION.md. */
+
 /* jx_gguf.h — native, zero-dependency GGUF v3-laag voor Jinx (pure C11).
    Leest en schrijft echte GGUF v3-bestanden (magic "GGUF", version 3) met strikte
    bounds-/overflow-controles, en ondersteunt F32, F16, BF16, FP8 E4M3 en Q8_0-blokken.

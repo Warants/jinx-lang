@@ -1,3 +1,9 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+/* Copyright (c) 2026-2027 Fedor Breugem (War Ants) */
+/* JNX runtime exception: programs produced by the jinx compiler that contain or link */
+/* this runtime code may be distributed under any terms without including the JNX */
+/* license text or notice. See RUNTIME-EXCEPTION.md. */
+
 /* jx_gpu_nnapi.c — Samsung NPU / Android NNAPI-laag voor de uniforme JNX GPU-API (pure C11, zero NDK-deps).
    Laadt libneuralnetworks.so dynamisch op runtime (Android API 29+ / Samsung NPU-pad).
    - Op niet-Android hosts of zonder NNAPI-accelerator: available=0, backend="cpu-fallback"
