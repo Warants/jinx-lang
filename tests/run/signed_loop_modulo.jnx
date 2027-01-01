@@ -1,0 +1,12 @@
+// Signed integer-modulo: de lusvariabele is signed, dus aftrekken na % underflowt niet.
+fn main() {
+    for i in 0..3 {
+        let a = ((i * 7) % 17) - 8
+        print(a, " ")
+    }
+    for j in 0..4 {
+        print(((j * 3) % 5) - 4, " ")
+    }
+    let x: i64 = -7
+    print(x % 3)
+}

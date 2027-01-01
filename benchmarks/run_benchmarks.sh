@@ -75,7 +75,7 @@ T_CC_O3=$(compile_time cc -std=c11 -O3 build/mlp_bench_gen.c -o build/jinx_o3 -l
 T_CPP=$(compile_time c++ -std=c++17 -O3 mlp_bench.cpp -o build/cpp_o3)
 T_RS=$(compile_time rustc -C opt-level=3 mlp_bench.rs -o build/rust_o3)
 
-# Wandtijd van 'jinx run --emit-c' (codegen + cc -O2 + uitvoeren), mediaan van 3
+# Wandtijd van 'jinx run --emit-c' (codegen + cc -O3 + uitvoeren), mediaan van 3
 TG=()
 for k in 1 2 3; do
   s=$(now); "$JINX" run mlp_bench.jnx --emit-c build/mlp_bench_gen.c > /dev/null 2>&1; e=$(now)
@@ -84,7 +84,7 @@ done
 T_JINX_TOTAL=$(median3 "${TG[@]}")
 
 echo "== Draaien (3 runs per variant) =="
-bench "Jinx (jinx run, cc -O2)" "0" build/jinx_o2 ./build/jinx_o2
+bench "Jinx (jinx run, cc -O3)" "0" build/jinx_o3 ./build/jinx_o3
 bench "Jinx (gegenereerde C11, cc/gcc -O3)" "$T_CC_O3" build/jinx_o3 ./build/jinx_o3
 T_CLANG_O3=$(compile_time clang -std=c11 -O3 build/mlp_bench_gen.c -o build/jinx_clang_o3 -lm)
 bench "Jinx (gegenereerde C11, clang -O3)" "$T_CLANG_O3" build/jinx_clang_o3 ./build/jinx_clang_o3
@@ -96,9 +96,9 @@ else
   echo "NumPy niet geinstalleerd: Python + NumPy niet gemeten"
 fi
 
-# Jinx-compile-tijd = codegen + C-compilatie; codegen = wandtijd 'jinx run --emit-c' - runtime van de -O2-binary
+# Jinx-compile-tijd = codegen + C-compilatie; codegen = wandtijd 'jinx run --emit-c' - runtime van de -O3-binary
 RT_O2=${RT[0]}
-# 'jinx run --emit-c' doet zelf ook cc -O2 en voert uit, dus codegen = wandtijd - cc -O2 - runtime
+# 'jinx run --emit-c' doet zelf ook cc -O3 en voert uit, dus codegen = wandtijd - cc -O3 - runtime
 # Die aftreksom valt binnen de meetruis (kan negatief worden), daarom meten we de frontend
 # (lezen, parsen, checken, IR) direct met 'jinx ir' op hetzelfde bestand, mediaan van 5.
 TF=()
@@ -107,9 +107,9 @@ for k in 1 2 3 4 5; do
   TF+=("$(python3 -c "print($e - $s)")")
 done
 T_CODEGEN=$(printf '%s\n' "${TF[@]}" | sort -g | sed -n 3p)
-T_CODEGEN_DIFF=$(python3 -c "print($T_JINX_TOTAL - $T_CC_O2 - $RT_O2)")
+T_CODEGEN_DIFF=$(python3 -c "print($T_JINX_TOTAL - $T_CC_O3 - $RT_O2)")
 for i in "${!NAMES[@]}"; do [[ ${NAMES[$i]} == "Jinx (gegenereerde C11, clang -O3)" ]] && CTIME[$i]=$(python3 -c "print($T_CODEGEN + $T_CLANG_O3)"); done
-CTIME[0]=$(python3 -c "print($T_CODEGEN + $T_CC_O2)")
+CTIME[0]=$(python3 -c "print($T_CODEGEN + $T_CC_O3)")
 CTIME[1]=$(python3 -c "print($T_CODEGEN + $T_CC_O3)")
 
 REFI=0; for i in "${!NAMES[@]}"; do [[ ${NAMES[$i]} == C++* ]] && REFI=$i; done
@@ -159,7 +159,7 @@ echo "rustc: $(rustc --version)"
 echo "python: $(python3 --version)"
 echo "numpy: $(python3 -c 'import numpy; print(numpy.__version__)' 2>/dev/null || echo 'niet geinstalleerd')"
 echo "jinx_frontend_s (mediaan van 5x jinx ir): $T_CODEGEN"
-echo "jinx_codegen_via_aftrek_s (wandtijd emit-c - cc -O2 - runtime; binnen meetruis): $T_CODEGEN_DIFF"
+echo "jinx_codegen_via_aftrek_s (wandtijd emit-c - cc -O3 - runtime; binnen meetruis): $T_CODEGEN_DIFF"
 TI=()
 for k in 1 2 3; do
   TI+=("$(run_measured python3 -c 'import numpy' | cut -d' ' -f1)")

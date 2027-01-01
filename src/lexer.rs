@@ -14,6 +14,7 @@ pub enum Tok {
     Plus, Minus, Star, Slash, Percent,
     Assign, PlusEq, MinusEq, StarEq, SlashEq,
     Eq, Ne, Lt, Gt, Le, Ge,
+    And, Or, Not,
     Eof,
 }
 
@@ -62,6 +63,7 @@ impl Lexer {
                 }
             }
             let span = self.span();
+            if self.peek() == Some('\0') { return Err((span, "NUL byte (\\0) is not allowed in .jnx source".into())); }
             let c = match self.peek() { None => { out.push(Token { tok: Tok::Eof, span }); return Ok(out); } Some(c) => c };
             let tok = if c.is_ascii_digit() {
                 self.number(span)?
@@ -78,7 +80,9 @@ impl Lexer {
                         Some('"') => break,
                         Some('\\') => {
                             let e = self.bump().unwrap_or('\0');
-                            s.push(match e { 'n' => '\n', 't' => '\t', 'r' => '\r', '0' => '\0', o => o });
+                            // L2: ingebedde NUL in een string-literal wordt geweigerd (voorkomt stille C-string-truncatie).
+                            if e == '0' { return Err((span, "NUL escape '\\0' is not allowed in string literals (would silently truncate C strings)".into())); }
+                            s.push(match e { 'n' => '\n', 't' => '\t', 'r' => '\r', o => o });
                         }
                         Some(ch) => s.push(ch),
                     }
@@ -99,11 +103,14 @@ impl Lexer {
                     ('!', Some('=')) => { eat2(&mut self); Tok::Ne }
                     ('<', Some('=')) => { eat2(&mut self); Tok::Le }
                     ('>', Some('=')) => { eat2(&mut self); Tok::Ge }
+                    ('&', Some('&')) => { eat2(&mut self); Tok::And }
+                    ('|', Some('|')) => { eat2(&mut self); Tok::Or }
                     _ => match c {
                         '@' => Tok::At, '(' => Tok::LParen, ')' => Tok::RParen, '{' => Tok::LBrace, '}' => Tok::RBrace,
                         '[' => Tok::LBracket, ']' => Tok::RBracket, ',' => Tok::Comma, ':' => Tok::Colon, ';' => Tok::Semi,
                         '.' => Tok::Dot, '?' => Tok::Question, '+' => Tok::Plus, '-' => Tok::Minus, '*' => Tok::Star,
                         '/' => Tok::Slash, '%' => Tok::Percent, '=' => Tok::Assign, '<' => Tok::Lt, '>' => Tok::Gt,
+                        '!' => Tok::Not,
                         _ => return Err((span, format!("unexpected character '{}'", c))),
                     },
                 }

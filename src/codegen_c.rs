@@ -156,15 +156,35 @@ fn elem_dtype(t: &Ty) -> String {
     }
 }
 
+/// M2: C-stringliteral. Rust `{:?}` escapet quotes, backslashes en stuurtekens, maar geen `?`.
+/// GCC/Clang vervangen in `-std=c11` trigraphs (`??=` -> `#`, `??/` -> `\`) in fase 1, vóór
+/// escape-verwerking. Daarom wordt elke `?` als `\?` geschreven: `??` wordt `\?\?` en kan nooit
+/// meer als trigraph worden gelezen. `\?` is een geldige C-escape die gewoon `?` oplevert.
+fn c_string_literal(s: &str) -> String {
+    let d = format!("{:?}", s);
+    let mut out = String::with_capacity(d.len());
+    for ch in d.chars() {
+        if ch == '?' { out.push_str("\\?"); } else { out.push(ch); }
+    }
+    out
+}
+
 fn scalar_is_int(t: &Ty) -> bool {
     matches!(t, Ty::Scalar(s) if matches!(s, Sc::Int(_) | Sc::IntLit | Sc::Dim | Sc::Size))
+}
+/// signed integer scalar (including untyped integer literals, dims and sizes, which are int64_t)
+fn scalar_is_signed_int(t: &Ty) -> bool {
+    scalar_is_int(t) && !scalar_is_unsigned(t)
+}
+fn signed_bits(t: &Ty) -> u32 {
+    match t { Ty::Scalar(Sc::Int(n)) => match n.as_str() { "i8" => 8, "i16" => 16, "i32" => 32, _ => 64 }, _ => 64 }
 }
 fn scalar_is_unsigned(t: &Ty) -> bool {
     matches!(t, Ty::Scalar(Sc::Int(n)) if matches!(n.as_str(), "u8" | "u16" | "u32" | "u64" | "usize"))
 }
 
 fn op_code(op: BinOp) -> Option<i32> {
-    Some(match op { BinOp::Add => 0, BinOp::Sub => 1, BinOp::Mul => 2, BinOp::Div => 3, BinOp::Rem => 4, BinOp::Eq => 5, BinOp::Ne => 6, BinOp::Lt => 7, BinOp::Le => 8, BinOp::Gt => 9, BinOp::Ge => 10, BinOp::MatMul => return None })
+    Some(match op { BinOp::Add => 0, BinOp::Sub => 1, BinOp::Mul => 2, BinOp::Div => 3, BinOp::Rem => 4, BinOp::Eq => 5, BinOp::Ne => 6, BinOp::Lt => 7, BinOp::Le => 8, BinOp::Gt => 9, BinOp::Ge => 10, BinOp::MatMul => return None, BinOp::And => return None, BinOp::Or => return None })
 }
 
 impl CGen {
@@ -208,7 +228,7 @@ impl CGen {
                             if d.terms.len() == 1 {
                                 if let Some((mono, c)) = d.terms.iter().next() {
                                     if mono.len() == 1 && mono[0].0 == *g && mono[0].1 == 1 && *c == 1 {
-                                        let pc = self.lookup_name(pn).unwrap();
+                                        let pc = self.lookup_name(pn).unwrap_or_else(|| format!("jxu_{}", pn));
                                         found = Some(format!("({}.rank > {} ? {}.shape[{}] : (int64_t){}.len)", pc, ax, pc, ax, pc));
                                     }
                                 }
@@ -222,11 +242,21 @@ impl CGen {
                 }
             }
             // parameters may be unused in the Jinx source; keep generated C free of -Wunused-parameter
-            for (n, _) in &f.params { let c = self.lookup_name(n).unwrap(); self.out.push_str(&format!("    (void){};\n", c)); }
+            for (n, _) in &f.params { let c = self.lookup_name(n).unwrap_or_else(|| format!("jxu_{}", n)); self.out.push_str(&format!("    (void){};\n", c)); }
             let body = self.stmts(&f.body, 1);
             self.out.push_str(&body);
             // fall-through exit: release every heap tensor this function allocated
             self.out.push_str("    jx_heap_sweep(NULL, 0);\n    jx_heap_pop();\n");
+            // Een niet-void functie die op elk pad terugkeert (bijv. body = één region-blok dat
+            // eindigt met `return`) valt hier nooit door. Toch eindigt de C-functie zonder return,
+            // wat compilers als -Wreturn-type kunnen melden. Sluit daarom af met een expliciet
+            // onbereikbaar pad: nette runtime-fout plus een nulwaarde als return.
+            if let Some(t) = f.ret.clone() {
+                if !matches!(t, Ty::Void) {
+                    self.out.push_str("    jx_fail(\"control reached end of function without return\"); /* unreachable */\n");
+                    self.out.push_str(&format!("    return {};\n", Self::zero_value(&t)));
+                }
+            }
             self.out.push_str("}\n");
         }
         if m.funcs.iter().any(|f| f.name == "main") { self.out.push_str("\nint main(void) {\n    jx_binary_stdout();\n    jxu_main();\n    return 0;\n}\n"); }
@@ -235,8 +265,8 @@ impl CGen {
     fn bind(&mut self, n: &str, t: &Ty) -> String {
         self.uid += 1;
         let c = if n.starts_with("__jx_t_") { n.to_string() } else { format!("jxu_{}_{}", n, self.uid) };
-        self.names.last_mut().unwrap().insert(n.to_string(), c.clone());
-        self.live.last_mut().unwrap().push((c.clone(), t.clone()));
+        if let Some(m) = self.names.last_mut() { m.insert(n.to_string(), c.clone()); }
+        if let Some(l) = self.live.last_mut() { l.push((c.clone(), t.clone())); }
         c
     }
     fn lookup_name(&self, n: &str) -> Option<String> { self.names.iter().rev().find_map(|s| s.get(n).cloned()) }
@@ -378,6 +408,21 @@ impl CGen {
         }
     }
 
+    fn zero_value(t: &Ty) -> String {
+        match t {
+            Ty::Scalar(Sc::Bool) => "false".into(),
+            Ty::Scalar(Sc::Str) => "jx_str_lit(\"\")".into(),
+            Ty::Scalar(Sc::Float(_)) | Ty::Scalar(Sc::FloatLit) => "0.0".into(),
+            Ty::Scalar(Sc::Int(_)) | Ty::Scalar(Sc::IntLit) | Ty::Scalar(Sc::Dim) | Ty::Scalar(Sc::Size) => "0".into(),
+            Ty::Tensor { .. } | Ty::Array { .. } | Ty::Struct { .. } | Ty::Result { .. } => {
+                let ct = c_type(t);
+                let ct = ct.split("/*").next().unwrap_or("").trim().to_string();
+                format!("({}){{0}}", ct)
+            }
+            _ => "0".into(),
+        }
+    }
+
     fn signature(&self, f: &IrFunc) -> String {
         let ret = match &f.ret { Some(t) => c_type(t), None => "void".into() };
         let params = if f.params.is_empty() { "void".to_string() } else { f.params.iter().map(|(n, t)| format!("{} {}", c_type(t), self.lookup_name(n).unwrap_or_else(|| format!("jxu_{}", n)))).collect::<Vec<_>>().join(", ") };
@@ -388,6 +433,8 @@ impl CGen {
     fn roots_of(&self, base: &str, ty: &Ty, out: &mut Vec<String>) {
         match ty {
             Ty::Tensor { .. } | Ty::Array { .. } => out.push(format!("{}.data", base)),
+            // GB-62: heap-strings van de web/SQL/JSON-builtins blijven leven zolang een str-binding ze vasthoudt
+            Ty::Scalar(Sc::Str) => out.push(format!("(void *)(uintptr_t){}.ptr", base)),
             Ty::Struct { name, .. } => {
                 if let Some((_, fields)) = self.structs.iter().find(|(n, _)| n == name) {
                     for (f, ft) in fields { self.roots_of(&format!("{}.jxu_{}", base, f), ft, out); }
@@ -609,6 +656,12 @@ impl CGen {
             let f = match (uns, op) { (true, BinOp::Div) => "jx_udiv_u64", (true, _) => "jx_umod_u64", (false, BinOp::Div) => "jx_idiv_i64", _ => "jx_imod_i64" };
             return format!("{}({}, {})", f, x, y);
         }
+        // N8: signed +, - and * wrap in two's complement via runtime helpers (no signed-overflow UB in C)
+        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && scalar_is_signed_int(lt) && scalar_is_signed_int(rt) {
+            let bits = signed_bits(lt).min(signed_bits(rt));
+            let f = match op { BinOp::Add => "jx_add_sw", BinOp::Sub => "jx_sub_sw", _ => "jx_mul_sw" };
+            return format!("{}({}, {}, {})", f, x, y, bits);
+        }
         format!("({} {} {})", x, op.sym(), y)
     }
 
@@ -619,7 +672,7 @@ impl CGen {
         for ch in s.chars().chain(std::iter::once(' ')) {
             if ch.is_alphanumeric() || ch == '_' { cur.push(ch); continue; }
             if !cur.is_empty() {
-                if cur.chars().next().unwrap().is_ascii_digit() { out.push_str(&cur); } else { out.push_str(&format!("jxu_{}", cur)); }
+                if cur.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) { out.push_str(&cur); } else { out.push_str(&format!("jxu_{}", cur)); }
                 cur.clear();
             }
             out.push(ch);
@@ -648,7 +701,7 @@ impl CGen {
         match &e.kind {
             IrExprKind::Int(n) => format!("{}", n),
             IrExprKind::Float(f) => { let s = format!("{:?}", f); let s = if s.contains('.') || s.contains('e') { s } else { format!("{}.0", s) }; if f.is_finite() { s } else if f.is_nan() { "((double)NAN)".into() } else if *f > 0.0 { "((double)INFINITY)".into() } else { "(-(double)INFINITY)".into() } }
-            IrExprKind::Str(s) => format!("jx_str_lit({:?})", s),
+            IrExprKind::Str(s) => format!("jx_str_lit({})", c_string_literal(s)),
             IrExprKind::Bool(b) => if *b { "true".into() } else { "false".into() },
             IrExprKind::Size(n, u) => {
                 let mult: i64 = match u.as_str() { "KB" => 1 << 10, "MB" => 1 << 20, "GB" => 1 << 30, "TB" => 1i64 << 40, _ => 1 };
@@ -662,7 +715,12 @@ impl CGen {
                 if self.lookup_name(n).is_none() && self.regions.iter().any(|(r, _)| r == n) { return self.region_cname(n); }
                 self.cname(n)
             }
-            IrExprKind::Unary(op, x) => { let v = self.expr(x); if matches!(op, crate::ast::UnOp::Not) { format!("(!{})", v) } else { format!("(-{})", v) } }
+            IrExprKind::Unary(op, x) => {
+                let v = self.expr(x);
+                if matches!(op, crate::ast::UnOp::Not) { format!("(!{})", v) }
+                else if scalar_is_signed_int(&x.ty) { format!("jx_neg_sw({}, {})", v, signed_bits(&x.ty)) } // N8: -i64::MIN wraps
+                else { format!("(-{})", v) }
+            }
             IrExprKind::Range(a, b) => format!("{}..{}", self.expr(a), self.expr(b)),
             IrExprKind::Binary(op, a, b) => {
                 let x = self.expr(a);
@@ -676,6 +734,14 @@ impl CGen {
                         (true, true) => format!("jx_ewise({}, {}, {})", x, y, code),
                         (true, false) => format!("jx_scalar_r({}, (double)({}), (int64_t)({}), {})", x, y, y, code),
                         _ => format!("jx_scalar_l((double)({}), (int64_t)({}), {}, {})", x, x, y, code),
+                    };
+                }
+                if matches!(a.ty, Ty::Scalar(Sc::Str)) && matches!(b.ty, Ty::Scalar(Sc::Str)) {
+                    return match *op {
+                        BinOp::Add => format!("jx_str_concat({}, {})", x, y),
+                        BinOp::Eq => format!("jx_str_eq({}, {})", x, y),
+                        BinOp::Ne => format!("(!jx_str_eq({}, {}))", x, y),
+                        _ => { self.errors.push(format!("operator '{}' is not supported for strings", op.sym())); "false".to_string() }
                     };
                 }
                 self.scalar_binop(*op, &x, &y, &a.ty, &b.ty)
@@ -732,6 +798,18 @@ impl CGen {
                         format!("jx_softmax({}, (int64_t)({}))", a[0], ax)
                     }
                     "sqrt" => format!("sqrt({})", a[0]),
+                    "html_escape" | "json_escape" | "sql_escape" => format!("jx_{}({})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "http_response" => format!("jx_http_response((int64_t)({}), {}, {})", a.first().cloned().unwrap_or_else(|| "0".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(2).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "sql_create" => format!("jx_sql_create({})", a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "sql_add_column" => format!("jx_sql_add_column((int64_t)({}), {})", a.first().cloned().unwrap_or_else(|| "-1".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "sql_insert_begin" => format!("jx_sql_insert_begin((int64_t)({}))", a.first().cloned().unwrap_or_else(|| "-1".into())),
+                    "sql_insert_set" | "sql_count_where" | "sql_select_where" => format!("jx_{}((int64_t)({}), {}, {})", name, a.first().cloned().unwrap_or_else(|| "-1".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(2).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "css_escape" | "shell_quote" => format!("jx_{}({})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "html_tag" | "config_get" => format!("jx_{}({}, {})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "css_rule" | "http_request_build" => format!("jx_{}({}, {}, {})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(2).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "http_url_safe" | "shell_arg_safe" => format!("jx_{}({})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "regex_match" | "schema_check_type" => format!("jx_{}({}, {})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
+                    "sql_sum_where" => format!("jx_sql_sum_where((int64_t)({}), {}, {}, {})", a.first().cloned().unwrap_or_else(|| "-1".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(2).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(3).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
                     other => { self.errors.push(format!("builtin '{}' is not supported by the v0.1 C backend", other)); "0".into() }
                 }
             }

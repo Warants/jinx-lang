@@ -1,0 +1,31 @@
+// 06_web_php.jnx — PHP layer: safe web/HTML responses with automatic XSS escaping
+// User input is NEVER placed unfiltered into HTML: html_escape() always turns
+// & < > " ' into HTML entities. http_response() adds mandatory safe headers
+// and rejects CRLF header injection.
+
+module web_php
+
+// Renders a profile page; the name comes from the user and is always escaped.
+// Returns a complete HTTP response (heap string, so safe outside the region).
+fn render_profile(name: str) -> str {
+    let safe: str = html_escape(name)
+    region page(64.KB, @cpu) {
+        let html: str = page.format("<!doctype html><html><body><h1>Hello, {}</h1><p>You wrote: {}</p></body></html>", safe, safe)
+        return http_response(200, "text/html; charset=utf-8", html)
+    }
+}
+
+fn main() {
+    let input: str = "<script>alert(1)</script>"
+    print("unfiltered would be:", input)
+    print(render_profile(input))
+    print(render_profile("John & 'Johnson' <b>"))
+
+    // API response
+    print(http_response(404, "application/json", "{\"error\":\"not found\"}"))
+
+    // Attack: CRLF injection in the content type is rejected (fixed 400 response)
+    print(http_response(200, "text/html\r\nSet-Cookie: admin=1", "x"))
+    // Attack: invalid status code is rejected
+    print(http_response(999, "text/html", "x"))
+}

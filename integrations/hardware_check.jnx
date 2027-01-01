@@ -1,0 +1,106 @@
+// hardware_check.jnx — OS-onafhankelijke hardware-zelfcheck in Jinx.
+// Principe: "CPU is CPU, GPU is GPU". Het OS (Linux/macOS/Windows) speelt geen rol in de
+// backend-keuze; alleen de beschikbare hardware telt. De keuze is deterministisch en
+// levert op elk platform dezelfde numerieke uitkomst (CPU-referentiepad, standaard C11).
+//
+// Backend-codes: 0 = CPU (altijd aanwezig), 1 = GPU Metal, 2 = GPU CUDA, 3 = GPU Vulkan.
+// GPU-backends zijn nog niet gebouwd (Fase 2C); daarom valt de keuze nu altijd op CPU,
+// ook als er een GPU gemeld wordt. Zo blijft de uitkomst overal bit-identiek.
+module hardware_check
+
+// Gedeelde MLP-inferentiestap (identiek aan benchmarks/mlp_bench.jnx), ITERS keer, f64:
+//     h = silu(x @ w1); y = h @ w2; x = x + 0.125 * y
+// Geeft de checksum [x[0,0], som(x), gewogen som(x)] terug als tensor<f64>[3].
+dim B = 128
+dim D = 256
+dim H = 128
+dim ITERS = 10
+
+fn mlp_checksum(label: str) {
+    region mem(64.MB, @cpu) {
+        let mut x = mem.zeros<f64>[B, D]
+        let mut w1 = mem.zeros<f64>[D, H]
+        let mut w2 = mem.zeros<f64>[H, D]
+        for i in 0..B {
+            for j in 0..D {
+                x[i, j] = ((i * 7 + j * 3) % 17) as f64 / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i, j] = ((i * 3 + j * 2) % 11) as f64 / 64.0 - 0.078125
+            }
+        }
+        for it in 0..ITERS {
+            let h = silu(x @ w1)
+            let y = h @ w2
+            x = x + y * 0.125
+        }
+        let mut s: f64 = 0.0
+        let mut wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i, j]
+                s = s + v
+                wsum = wsum + v * ((i * D + j + 1) as f64)
+            }
+        }
+        let mut cs = mem.zeros<f64>[3]
+        cs[0] = x[0, 0]
+        cs[1] = s
+        cs[2] = wsum
+        print(label, cs)
+    }
+}
+
+struct Hardware {
+    cpu_kernen: i64,
+    heeft_metal: bool,
+    heeft_cuda: bool,
+    heeft_vulkan: bool,
+}
+
+fn kies_backend(hw: Hardware) -> i64 {
+    // Fase 2C: hier wordt straks de snelste beschikbare GPU gekozen.
+    // Nu: GPU-kernels nog niet beschikbaar -> deterministisch CPU-referentiepad.
+    if hw.heeft_metal {
+        return 0
+    }
+    if hw.heeft_cuda {
+        return 0
+    }
+    if hw.heeft_vulkan {
+        return 0
+    }
+    return 0
+}
+
+fn gpu_aanwezig(hw: Hardware) -> bool {
+    if hw.heeft_metal {
+        return true
+    }
+    if hw.heeft_cuda {
+        return true
+    }
+    if hw.heeft_vulkan {
+        return true
+    }
+    return false
+}
+
+fn toon(os_naam: str, hw: Hardware) {
+    print("os", os_naam, "cpu_kernen", hw.cpu_kernen, "gpu", gpu_aanwezig(hw), "backend", kies_backend(hw))
+    mlp_checksum("checksum")
+}
+
+fn main() {
+    // Zelfde .jnx-logica voor drie denkbeeldige machines; alleen hardware verschilt, niet het OS.
+    toon("linux-x86_64", Hardware { cpu_kernen: 8, heeft_metal: false, heeft_cuda: false, heeft_vulkan: false })
+    toon("macos-m2-max", Hardware { cpu_kernen: 12, heeft_metal: true, heeft_cuda: false, heeft_vulkan: false })
+    toon("windows-rtx3060", Hardware { cpu_kernen: 12, heeft_metal: false, heeft_cuda: true, heeft_vulkan: true })
+}

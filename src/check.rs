@@ -241,8 +241,91 @@ fn empty_checker() -> Checker {
     }
 }
 
-pub fn check(m: &Module) -> Vec<Diag> {
+/// H1 / B1: controle van `extern`-blokken. `extern "C"` is VEILIG-BY-DEFAULT:
+/// - standaard (`allow_extern == false`) is elke `extern`-declaratie verboden; alleen de
+///   expliciete opt-in `--allow-extern` staat `extern "C"` toe (`--no-extern` blijft als
+///   expliciete alias voor "uit" bestaan);
+/// - de ABI-string moet exact "C" zijn;
+/// - een gebruiker mag geen interne runtime-symbolen (`jx_*` of `__jx_*`) herdeclareren;
+/// - gevaarlijke libc/POSIX-symbolen (processtart, dynamisch laden, geheugenbescherming,
+///   signalen, bestandssysteem-mutaties) worden ALTIJD geweigerd, ook met `--allow-extern`;
+/// - B2: voor bekende symbolen wordt de gedeclareerde signatuur gecontroleerd.
+// N4: de harde blokkadelijst staat in `crate::audit::DANGEROUS_EXTERN` (gedeeld met de AST-audit).
+
+/// B2: bekende signaturen (parametertypes, returntype; "void" = geen returntype).
+const KNOWN_EXTERN_SIGS: &[(&str, &[&str], &str)] = &[
+    ("llabs", &["i64"], "i64"),
+    ("labs", &["i64"], "i64"),
+    ("abs", &["i32"], "i32"),
+    ("strlen", &["str"], "usize"),
+    ("strcmp", &["str", "str"], "i32"),
+    ("strncmp", &["str", "str", "usize"], "i32"),
+    ("strnlen", &["*const u8", "usize"], "usize"),
+    ("write_stdout_bytes", &["*const u8", "usize"], "i32"),
+];
+
+fn type_text(t: &Type) -> String {
+    match t {
+        Type::Named { name, args, .. } if args.is_empty() => name.clone(),
+        Type::Named { name, .. } => format!("{}<...>", name),
+        Type::Ptr { mutable, inner, .. } => format!("*{} {}", if *mutable { "mut" } else { "const" }, type_text(inner)),
+        Type::Result { ok, err, .. } => format!("result<{}, {}>", type_text(ok), type_text(err)),
+        Type::Tensor { dtype, .. } => format!("tensor<{}>", dtype),
+    }
+}
+
+/// N4: `extern_fns` is de expliciete allowlist uit `--allow-extern-fn=<naam>`.
+/// - `None`: geen allowlist opgegeven; met `allow_extern` zijn alle niet-geblokkeerde symbolen toegestaan (bestaand gedrag).
+/// - `Some(lijst)`: alleen symbolen uit de lijst worden doorgelaten; geblokkeerde symbolen blijven altijd geweigerd.
+fn check_externs(m: &Module, allow_extern: bool, extern_fns: Option<&[String]>, errors: &mut Vec<Diag>) {
+    for it in &m.items {
+        if let Item::Extern { abi, fns, span } = it {
+            if !allow_extern {
+                errors.push(Diag { span: *span, msg: "extern \"C\" declarations are disabled by default (safe-by-default); pass --allow-extern to opt in".into() });
+            }
+            if abi != "C" {
+                errors.push(Diag { span: *span, msg: format!("unsupported extern ABI \"{}\" (only \"C\" is supported)", abi) });
+            }
+            for f in fns {
+                if f.name.starts_with("jx_") || f.name.starts_with("__jx_") {
+                    errors.push(Diag { span: f.span, msg: format!("extern function '{}' redeclares an internal Jinx runtime symbol (names starting with 'jx_' or '__jx_' are reserved)", f.name) });
+                }
+                if crate::audit::is_dangerous_extern(&f.name) {
+                    errors.push(Diag { span: f.span, msg: format!("dangerous extern symbol '{}' is blocked at the extern \"C\" boundary (process execution, dynamic loading, memory protection, signals or filesystem mutation)", f.name) });
+                } else if let Some(list) = extern_fns {
+                    if allow_extern && !list.iter().any(|n| n == &f.name) {
+                        errors.push(Diag { span: f.span, msg: format!("extern-symbool '{}' staat niet op de allowlist; sta het expliciet toe met --allow-extern-fn={}", f.name, f.name) });
+                    }
+                }
+                if let Some((_, want_params, want_ret)) = KNOWN_EXTERN_SIGS.iter().find(|(n, _, _)| *n == f.name) {
+                    let got_params: Vec<String> = f.params.iter().map(|p| type_text(&p.ty)).collect();
+                    let got_ret = f.ret.as_ref().map(type_text).unwrap_or_else(|| "void".into());
+                    let sig_ok = got_params.len() == want_params.len()
+                        && got_params.iter().zip(want_params.iter()).all(|(g, w)| g == w)
+                        && got_ret == *want_ret
+                        && f.generics.is_empty()
+                        && f.params.iter().all(|p| !p.mutable);
+                    if !sig_ok {
+                        errors.push(Diag { span: f.span, msg: format!(
+                            "extern signature mismatch for '{}': declared ({}) -> {}, expected ({}) -> {}",
+                            f.name, got_params.join(", "), got_ret, want_params.join(", "), want_ret) });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Standaardcontrole: `extern "C"` is uit (veilig-by-default).
+pub fn check(m: &Module) -> Vec<Diag> { check_with(m, false) }
+
+/// `allow_extern`: alleen `true` met de opt-in vlag `--allow-extern`.
+pub fn check_with(m: &Module, allow_extern: bool) -> Vec<Diag> { check_with_extern_fns(m, allow_extern, None) }
+
+/// Zoals `check_with`, met optionele expliciete allowlist van extern-symbolen (N4).
+pub fn check_with_extern_fns(m: &Module, allow_extern: bool, extern_fns: Option<&[String]>) -> Vec<Diag> {
     let mut c = empty_checker();
+    check_externs(m, allow_extern, extern_fns, &mut c.errors);
     c.collect(m);
     c.compute_summaries();
     for it in &m.items {
@@ -483,14 +566,14 @@ impl Checker {
                         if *dev == Dev::Auto { if let Ty::Tensor { dev: id, .. } = &v.ty { *dev = *id; } }
                     }
                 }
-                if let Some(prev) = self.scopes.last().unwrap().get(name) {
+                if let Some(prev) = self.scopes.last().and_then(|s| s.get(name)) {
                     if !prev.used && prev.ty.is_result() {
                         let (sp, t) = (prev.span, prev.ty.show());
                         self.err(sp, format!("unused {} binding '{}': results must be handled (read it, propagate with '?', or return it)", t, name));
                     }
                 }
                 let span = init.span;
-                self.scopes.last_mut().unwrap().insert(name.clone(), Binding { ty: bound, mutable: *mutable, origin: v.origin.clone(), scope_depth: self.depth, used: false, span });
+                if let Some(sc) = self.scopes.last_mut() { sc.insert(name.clone(), Binding { ty: bound, mutable: *mutable, origin: v.origin.clone(), scope_depth: self.depth, used: false, span }); }
             }
             Stmt::Shared { name, ty, span } => {
                 if self.fn_kind != FnKind::Kernel {
@@ -498,7 +581,7 @@ impl Checker {
                 }
                 let t = self.resolve_ty(ty);
                 if !matches!(t, Ty::Tensor { .. }) { self.err(*span, "'shared' declaration requires a tensor type"); }
-                self.scopes.last_mut().unwrap().insert(name.clone(), Binding { ty: t, mutable: true, origin: None, scope_depth: self.depth, used: true, span: *span });
+                if let Some(sc) = self.scopes.last_mut() { sc.insert(name.clone(), Binding { ty: t, mutable: true, origin: None, scope_depth: self.depth, used: true, span: *span }); }
             }
             Stmt::Assign { target, op, value, span } => {
                 let tv = self.expr(target);
@@ -536,7 +619,7 @@ impl Checker {
                 self.regions.push(RegionInfo { name: name.clone(), depth: self.depth, dev: device.map(Dev::of).unwrap_or(Dev::Auto) });
                 self.all_regions.push(name.clone());
                 self.scopes.push(HashMap::new());
-                self.scopes.last_mut().unwrap().insert(name.clone(), Binding { ty: Ty::Region(name.clone()), mutable: false, origin: None, scope_depth: self.depth, used: true, span: body.span });
+                if let Some(sc) = self.scopes.last_mut() { sc.insert(name.clone(), Binding { ty: Ty::Region(name.clone()), mutable: false, origin: None, scope_depth: self.depth, used: true, span: body.span }); }
                 for s in &body.stmts { self.stmt(s); }
                 self.check_unused_results(self.scopes.len() - 1);
                 self.scopes.pop();
@@ -548,7 +631,7 @@ impl Checker {
                 self.depth += 1;
                 self.divergent += 1;
                 self.scopes.push(HashMap::new());
-                self.scopes.last_mut().unwrap().insert(var.clone(), Binding { ty: Ty::Scalar(Sc::Int("usize".into())), mutable: false, origin: None, scope_depth: self.depth, used: true, span: body.span });
+                if let Some(sc) = self.scopes.last_mut() { sc.insert(var.clone(), Binding { ty: Ty::Scalar(Sc::Int("i64".into())), mutable: false, origin: None, scope_depth: self.depth, used: true, span: body.span }); }
                 for s in &body.stmts { self.stmt(s); }
                 self.check_unused_results(self.scopes.len() - 1);
                 self.scopes.pop();
@@ -624,7 +707,7 @@ impl Checker {
         match (d, &v.ty) {
             (_, Ty::Unknown) | (Ty::Unknown, _) => {}
             (Ty::Tensor { shape: ds, dtype: dd, dev: ddev, layout: dl }, _) if v.ty.shape().is_some() => {
-                let vs = v.ty.shape().unwrap();
+                let vs = v.ty.shape().unwrap_or_default();
                 if !self.shapes_equal(ds, &vs) {
                     let kind = if is_return { "return shape mismatch" } else { "shape mismatch" };
                     self.err(span, format!("{} for {}: declared [{}] but value has shape [{}]", kind, what, shape_str(ds), shape_str(&vs)));
@@ -722,7 +805,16 @@ impl Checker {
                 self.err(e.span, format!("unknown variable '{}'", n));
                 Val::unknown()
             }
-            ExprKind::Unary { expr, .. } => { let v = self.expr(expr); self.check_result_operand(&v, expr.span, "operand of a unary operator"); v }
+            ExprKind::Unary { op, expr } => {
+                let v = self.expr(expr);
+                self.check_result_operand(&v, expr.span, "operand of a unary operator");
+                if matches!(op, UnOp::Not) {
+                    if !matches!(v.ty, Ty::Scalar(Sc::Bool) | Ty::Scalar(Sc::Other(_)) | Ty::Unknown) {
+                        self.err(e.span, format!("operand of '!' must be bool, found {}", v.ty.show()));
+                    }
+                    Val { ty: Ty::Scalar(Sc::Bool), origin: v.origin }
+                } else { v }
+            }
             ExprKind::Range { start, end } => { let _ = self.expr(start); let _ = self.expr(end); Val::new(Ty::Scalar(Sc::Other("range".into()))) }
             ExprKind::Try(x) => {
                 let v = self.expr(x);
@@ -947,8 +1039,11 @@ impl Checker {
             ExprKind::Call { callee, args, .. } => {
                 let mut argv = Vec::new();
                 for a in args { argv.push((a.name.clone(), self.expr(&a.value), a.value.span)); }
-                let origin = argv.iter().find_map(|(_, v, _)| v.origin.clone());
                 let name = match &callee.kind { ExprKind::Ident(n) => n.clone(), _ => { let _ = self.expr(callee); String::new() } };
+                // GB-62: web/SQL/JSON-builtins die een str teruggeven kopiëren hun invoer naar een
+                // nieuwe heap-string; die is onafhankelijk van de region van de argumenten.
+                let copies_to_heap = matches!(name.as_str(), "html_escape" | "json_escape" | "sql_escape" | "http_response" | "sql_select_where" | "css_escape" | "css_rule" | "html_tag" | "http_request_build" | "config_get" | "shell_quote");
+                let origin = if copies_to_heap { None } else { argv.iter().find_map(|(_, v, _)| v.origin.clone()) };
                 let arg_exprs: Vec<Arg> = args.clone();
                 let ty = self.call(&name, &argv, e.span);
                 self.check_mut_param_escape(&name, &arg_exprs, &argv, e.span);
@@ -987,6 +1082,30 @@ impl Checker {
             }
             "thread_stride" => Ty::Scalar(Sc::Other("range".into())),
             "block_reduce_sum" => a(0),
+            // GB-62: web (PHP), data (SQL) en JSON (JavaScript) builtins
+            n if web_builtin_sig(n).is_some() => {
+                let (params, ret) = web_builtin_sig(n).unwrap_or((&[], WebRet::Str));
+                if argv.len() != params.len() {
+                    self.err(span, format!("'{}()' verwacht {} argument(en), maar kreeg {}", n, params.len(), argv.len()));
+                }
+                for (i, want) in params.iter().enumerate() {
+                    let got = a(i);
+                    if matches!(got, Ty::Unknown) { continue; }
+                    let ok = match want {
+                        WebArg::Str => matches!(got, Ty::Scalar(Sc::Str)),
+                        WebArg::Int => matches!(got, Ty::Scalar(Sc::IntLit) | Ty::Scalar(Sc::Dim)) || matches!(&got, Ty::Scalar(Sc::Int(x)) if is_int_ty(x)),
+                    };
+                    if !ok {
+                        self.err(span, format!("argument {} van '{}()' moet {} zijn, maar is {}", i + 1, n, if *want == WebArg::Str { "str" } else { "een geheel getal" }, got.show()));
+                    }
+                }
+                match ret {
+                    WebRet::Str => Ty::Scalar(Sc::Str),
+                    WebRet::I64 => Ty::Scalar(Sc::Int("i64".into())),
+                    WebRet::Bool => Ty::Scalar(Sc::Bool),
+                    WebRet::F64 => Ty::Scalar(Sc::Float("f64".into())),
+                }
+            }
             _ => {
                 if let Some(sig) = self.fns.get(name).cloned() {
                     if sig.kind == FnKind::Extern && self.unsafe_depth == 0 {
@@ -1046,7 +1165,7 @@ impl Checker {
             match (pty, &v.ty) {
                 (Ty::Tensor { shape: ps, dtype: pd, .. }, _) if v.ty.shape().is_some() => {
                     let ps: Vec<Poly> = ps.iter().map(&inst).collect();
-                    let vs = v.ty.shape().unwrap();
+                    let vs = v.ty.shape().unwrap_or_default();
                     if !self.shapes_equal(&ps, &vs) {
                         self.err(sp, format!("shape mismatch: argument '{}' of '{}' expects [{}] but got [{}]", pname, name, shape_str(&ps), shape_str(&vs)));
                     }
@@ -1098,6 +1217,13 @@ impl Checker {
 
     fn binary(&mut self, op: BinOp, l: &Ty, r: &Ty, span: Span) -> Ty {
         use BinOp::*;
+        // && and || are scalar logical operators: both operands must be bool, result is bool.
+        if op == And || op == Or {
+            let boollike = |t: &Ty| matches!(t, Ty::Scalar(Sc::Bool) | Ty::Scalar(Sc::Other(_)) | Ty::Unknown);
+            if !boollike(l) { self.err(span, format!("operand of '{}' must be bool, found {}", op.sym(), l.show())); }
+            if !boollike(r) { self.err(span, format!("operand of '{}' must be bool, found {}", op.sym(), r.show())); }
+            return Ty::Scalar(Sc::Bool);
+        }
         let cmp = matches!(op, Eq | Ne | Lt | Gt | Le | Ge);
         if op == MatMul {
             let dev = self.check_devices(l, r, span, "@");
@@ -1168,7 +1294,7 @@ impl Checker {
                     match Sc::combine(x, y) {
                         Some(t) => Ty::Scalar(t),
                         None => {
-                            if matches!(x, Sc::Str) && op == Add { return Ty::Scalar(Sc::Str); }
+                            if matches!(x, Sc::Str) && matches!(y, Sc::Str) && op == Add { return Ty::Scalar(Sc::Str); }
                             self.err(span, format!("type mismatch: cannot apply '{}' to {} and {}{}", op.sym(), x.show(), y.show(), if x.is_floatlike() || y.is_floatlike() { " (cast explicitly with 'as')" } else { "" }));
                             Ty::Scalar(x.clone())
                         }
@@ -1238,7 +1364,7 @@ impl<'a> Summ<'a> {
         match s {
             Stmt::Let { name, init, .. } => {
                 let v = self.expr(init);
-                self.scopes.last_mut().unwrap().insert(name.clone(), v);
+                if let Some(sc) = self.scopes.last_mut() { sc.insert(name.clone(), v); }
             }
             Stmt::Assign { target, value, .. } => {
                 let v = self.expr(value);
@@ -1266,7 +1392,7 @@ impl<'a> Summ<'a> {
             Stmt::For { var, iter, body, .. } => {
                 let _ = self.expr(iter);
                 self.scopes.push(HashMap::new());
-                self.scopes.last_mut().unwrap().insert(var.clone(), SrcSet::default());
+                if let Some(sc) = self.scopes.last_mut() { sc.insert(var.clone(), SrcSet::default()); }
                 for s in &body.stmts { self.stmt(s); }
                 self.scopes.pop();
             }
@@ -1431,3 +1557,38 @@ fn subst_ty(t: &Ty, generics: &[String], args: &[Poly]) -> Ty {
         o => o.clone(),
     }
 }
+
+// GB-62: signaturen van de ingebouwde web-, data- en JSON-functies.
+#[derive(Clone, Copy, PartialEq)]
+pub enum WebArg { Str, Int }
+#[derive(Clone, Copy)]
+pub enum WebRet { Str, I64, Bool, F64 }
+
+pub fn web_builtin_sig(n: &str) -> Option<(&'static [WebArg], WebRet)> {
+    use WebArg::*;
+    Some(match n {
+        "html_escape" | "json_escape" | "sql_escape" => (&[Str][..], WebRet::Str),
+        "http_response" => (&[Int, Str, Str][..], WebRet::Str),
+        "sql_create" => (&[Str][..], WebRet::I64),
+        "sql_add_column" => (&[Int, Str][..], WebRet::I64),
+        "sql_insert_begin" => (&[Int][..], WebRet::I64),
+        "sql_insert_set" => (&[Int, Str, Str][..], WebRet::Bool),
+        "sql_count_where" => (&[Int, Str, Str][..], WebRet::I64),
+        "sql_select_where" => (&[Int, Str, Str][..], WebRet::Str),
+        "sql_sum_where" => (&[Int, Str, Str, Str][..], WebRet::F64),
+        // GB-64: CSS, HTML-markup, HTTP-client, config, regex, shell en schemavalidatie
+        "css_escape" => (&[Str][..], WebRet::Str),
+        "css_rule" => (&[Str, Str, Str][..], WebRet::Str),
+        "html_tag" => (&[Str, Str][..], WebRet::Str),
+        "http_url_safe" => (&[Str][..], WebRet::Bool),
+        "http_request_build" => (&[Str, Str, Str][..], WebRet::Str),
+        "config_get" => (&[Str, Str][..], WebRet::Str),
+        "regex_match" => (&[Str, Str][..], WebRet::Bool),
+        "shell_arg_safe" => (&[Str][..], WebRet::Bool),
+        "shell_quote" => (&[Str][..], WebRet::Str),
+        "schema_check_type" => (&[Str, Str][..], WebRet::Bool),
+        _ => return None,
+    })
+}
+
+pub const WEB_BUILTINS: [&str; 21] = ["html_escape", "json_escape", "sql_escape", "http_response", "sql_create", "sql_add_column", "sql_insert_begin", "sql_insert_set", "sql_count_where", "sql_select_where", "sql_sum_where", "css_escape", "css_rule", "html_tag", "http_url_safe", "http_request_build", "config_get", "regex_match", "shell_arg_safe", "shell_quote", "schema_check_type"];

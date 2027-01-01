@@ -25,4 +25,5 @@ jobs:
           RUSTFLAGS: -D warnings
       - name: Test suite
         shell: bash
+        timeout-minutes: 20
         run: bash tests/run_tests.sh

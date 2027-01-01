@@ -85,8 +85,8 @@ pub enum Stmt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BinOp { Add, Sub, Mul, Div, Rem, MatMul, Eq, Ne, Lt, Gt, Le, Ge }
-impl BinOp { pub fn sym(self) -> &'static str { match self { BinOp::Add => "+", BinOp::Sub => "-", BinOp::Mul => "*", BinOp::Div => "/", BinOp::Rem => "%", BinOp::MatMul => "@", BinOp::Eq => "==", BinOp::Ne => "!=", BinOp::Lt => "<", BinOp::Gt => ">", BinOp::Le => "<=", BinOp::Ge => ">=" } } }
+pub enum BinOp { Add, Sub, Mul, Div, Rem, MatMul, Eq, Ne, Lt, Gt, Le, Ge, And, Or }
+impl BinOp { pub fn sym(self) -> &'static str { match self { BinOp::Add => "+", BinOp::Sub => "-", BinOp::Mul => "*", BinOp::Div => "/", BinOp::Rem => "%", BinOp::MatMul => "@", BinOp::Eq => "==", BinOp::Ne => "!=", BinOp::Lt => "<", BinOp::Gt => ">", BinOp::Le => "<=", BinOp::Ge => ">=", BinOp::And => "&&", BinOp::Or => "||" } } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnOp { Neg, Not }

@@ -1,0 +1,133 @@
+// resource_balancer.jnx — uniforme resource-laag + resource-balancer voor Jinx.
+// Behandelt Samsung (Android ARM64 / Vulkan / NPU), Windows-desktop (x86_64 / RTX 3060 12 GB /
+// CUDA + Vulkan) en Macintosh (Apple Silicon M2 Max 96 GB / Metal) als GELIJKE hardware-targets.
+// JNX houdt de CPU/GPU-scheduling en het region-geheugenbeheer zelf in eigen beheer.
+//
+// Harde balansregels:
+//   R1: nooit meer dan 1 zwaar model tegelijk op de Mac;
+//   R2: lichte modellen mogen parallel draaien;
+//   R3: bij vrij geheugen onder de drempel (< 25%) wordt een zware taak automatisch
+//       verplaatst naar de Windows-desktop (als die online is), anders gepauzeerd;
+//       een lichte taak wordt teruggeschaald naar een licht profiel.
+// Beslissingscodes: 0 = lokaal draaien, 1 = parallel draaien (licht), 2 = pauzeren,
+//                   3 = verplaatsen naar Windows-desktop, 4 = terugschalen naar licht profiel.
+module resource_balancer
+
+struct Doel {
+    id: i64,             // 1 = Samsung, 2 = Windows-desktop, 3 = Macintosh
+    ram_mb: i64,
+    vrij_pct: i64,       // percentage vrij geheugen
+    zware_actief: i64,   // aantal nu actieve zware modellen
+    heeft_gpu: bool,
+}
+
+// Automatische detectie/selectie: kiest het doel met de meeste vrije capaciteit dat online is.
+// Gelijke targets: geen voorkeur op basis van merk of OS, alleen op beschikbare capaciteit.
+fn kies_doel(samsung_online: bool, desktop_online: bool, mac_online: bool, s_vrij: i64, d_vrij: i64, m_vrij: i64) -> i64 {
+    let mut beste: i64 = 0
+    let mut beste_vrij: i64 = -1
+    if samsung_online {
+        if s_vrij > beste_vrij {
+            beste = 1
+            beste_vrij = s_vrij
+        }
+    }
+    if desktop_online {
+        if d_vrij > beste_vrij {
+            beste = 2
+            beste_vrij = d_vrij
+        }
+    }
+    if mac_online {
+        if m_vrij > beste_vrij {
+            beste = 3
+            beste_vrij = m_vrij
+        }
+    }
+    return beste
+}
+
+// Eigen region-geheugenbeheer: budget in MB per doel, nooit meer dan 50% van het RAM.
+fn region_budget_mb(d: Doel, gevraagd_mb: i64) -> i64 {
+    let plafond = d.ram_mb / 2
+    if gevraagd_mb > plafond {
+        return plafond
+    }
+    if gevraagd_mb < 0 {
+        return 0
+    }
+    return gevraagd_mb
+}
+
+// Eigen scheduling-beslissing voor een taak op een doel.
+fn beslis(d: Doel, zwaar: bool, desktop_online: bool) -> i64 {
+    if d.vrij_pct < 25 {
+        if zwaar {
+            if desktop_online {
+                if d.id != 2 {
+                    return 3
+                }
+            }
+            return 2
+        }
+        return 4
+    }
+    if zwaar {
+        if d.id == 3 {
+            if d.zware_actief >= 1 {
+                if desktop_online {
+                    return 3
+                }
+                return 2
+            }
+        }
+        if d.zware_actief >= 2 {
+            return 2
+        }
+        return 0
+    }
+    return 1
+}
+
+fn naam(code: i64) -> str {
+    if code == 0 {
+        return "lokaal"
+    }
+    if code == 1 {
+        return "parallel"
+    }
+    if code == 2 {
+        return "pauzeren"
+    }
+    if code == 3 {
+        return "verplaatsen_naar_desktop"
+    }
+    return "terugschalen_licht"
+}
+
+fn toon(label: str, d: Doel, zwaar: bool, desktop_online: bool) {
+    let b = beslis(d, zwaar, desktop_online)
+    print(label, "doel", d.id, "vrij_pct", d.vrij_pct, "zwaar", zwaar, "besluit", b, naam(b))
+}
+
+fn main() {
+    region plan(8.MB, @cpu) {
+        let samsung = Doel { id: 1, ram_mb: 6144, vrij_pct: 60, zware_actief: 0, heeft_gpu: true }
+        let desktop = Doel { id: 2, ram_mb: 32768, vrij_pct: 70, zware_actief: 0, heeft_gpu: true }
+        let mac = Doel { id: 3, ram_mb: 98304, vrij_pct: 76, zware_actief: 0, heeft_gpu: true }
+        print("targets", "samsung", samsung.ram_mb, "desktop", desktop.ram_mb, "mac", mac.ram_mb)
+        print("gekozen_doel", kies_doel(true, true, true, 60, 70, 76))
+        print("region_budget_mac_mb", region_budget_mb(mac, 60000))
+        toon("mac_zwaar_vrij", mac, true, true)
+        let mac_bezet = Doel { id: 3, ram_mb: 98304, vrij_pct: 50, zware_actief: 1, heeft_gpu: true }
+        toon("mac_tweede_zwaar_desktop_online", mac_bezet, true, true)
+        toon("mac_tweede_zwaar_desktop_offline", mac_bezet, true, false)
+        toon("mac_licht_parallel", mac_bezet, false, true)
+        let mac_laag = Doel { id: 3, ram_mb: 98304, vrij_pct: 17, zware_actief: 1, heeft_gpu: true }
+        toon("mac_laag_geheugen_zwaar", mac_laag, true, true)
+        toon("mac_laag_geheugen_zwaar_offline", mac_laag, true, false)
+        toon("mac_laag_geheugen_licht", mac_laag, false, true)
+        toon("desktop_zwaar", desktop, true, true)
+        toon("samsung_licht", samsung, false, true)
+    }
+}

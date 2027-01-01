@@ -1,0 +1,91 @@
+// obsidian_bridge.jnx — Obsidian-brug in Jinx. Een Obsidian-plugin (TypeScript) praat met een persistente lokale Jinx-brug via HTTP/IPC op 127.0.0.1 in plaats van per actie een nieuw proces te starten. Dit bestand modelt de verzoekafhandeling: pad controleren, opdracht uitvoeren.
+module obsidian_bridge
+
+extern "C" {
+    fn strcmp(a: str, b: str) -> i32
+}
+
+// Gedeelde MLP-inferentiestap (identiek aan benchmarks/mlp_bench.jnx), ITERS keer, f64:
+//     h = silu(x @ w1); y = h @ w2; x = x + 0.125 * y
+// Geeft de checksum [x[0,0], som(x), gewogen som(x)] terug als tensor<f64>[3].
+dim B = 128
+dim D = 256
+dim H = 128
+dim ITERS = 10
+
+fn mlp_checksum(label: str) {
+    region mem(64.MB, @cpu) {
+        let mut x = mem.zeros<f64>[B, D]
+        let mut w1 = mem.zeros<f64>[D, H]
+        let mut w2 = mem.zeros<f64>[H, D]
+        for i in 0..B {
+            for j in 0..D {
+                x[i, j] = ((i * 7 + j * 3) % 17) as f64 / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i, j] = ((i * 3 + j * 2) % 11) as f64 / 64.0 - 0.078125
+            }
+        }
+        for it in 0..ITERS {
+            let h = silu(x @ w1)
+            let y = h @ w2
+            x = x + y * 0.125
+        }
+        let mut s: f64 = 0.0
+        let mut wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i, j]
+                s = s + v
+                wsum = wsum + v * ((i * D + j + 1) as f64)
+            }
+        }
+        let mut cs = mem.zeros<f64>[3]
+        cs[0] = x[0, 0]
+        cs[1] = s
+        cs[2] = wsum
+        print(label, cs)
+    }
+}
+
+// 0 = JX_OK, 7 = JX_ERR_UNKNOWN_ROUTE
+fn route(path: str) -> i64 {
+    let a = unsafe { strcmp(path, "/v1/mlp") }
+    if a == 0 {
+        return 0
+    }
+    let b = unsafe { strcmp(path, "/v1/health") }
+    if b == 0 {
+        return 0
+    }
+    return 7
+}
+
+fn handle(path: str) {
+    let rc = route(path)
+    if rc != 0 {
+        print("verzoek", path, "status", 404, "code", rc)
+        return
+    }
+    let h = unsafe { strcmp(path, "/v1/health") }
+    if h == 0 {
+        print("verzoek", path, "status", 200, "ok", true)
+        return
+    }
+    print("verzoek", path, "status", 200)
+    mlp_checksum("checksum")
+}
+
+fn main() {
+    print("obsidian_brug", "persistent", "127.0.0.1")
+    handle("/v1/health")
+    handle("/v1/mlp")
+    handle("/v1/onbekend")
+}

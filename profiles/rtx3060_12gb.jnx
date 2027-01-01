@@ -1,0 +1,92 @@
+// rtx3060_12gb.jnx — consumenten-GPU-profiel (NVIDIA GeForce RTX 3060 12 GB) voor Jinx.
+// "1 Code, 1 Standard": dezelfde modelkern als de datacenter- en cross-vendor-profielen.
+// Profielkeuzes voor een strak 12 GB VRAM-budget:
+//   - klein werkbudget: region(8.MB) voor de compacte gewichtenkopie (simulatie van een
+//     begrensd VRAM-budget; de v0.1-backend voert @gpu nog uit in hostgeheugen);
+//   - compacte opslag: gewichten als f16 (2 bytes) en fp8 E4M3 (1 byte) i.p.v. f64 (8 bytes);
+//   - kleine tegel (tile = 32) en batch 1..8;
+//   - de numerieke referentie blijft f64, zodat de checksum op elke GPU/CPU gelijk is.
+module rtx3060_12gb
+
+// Gedeelde modelkern (identiek aan benchmarks/mlp_bench.jnx), ITERS keer, f64-referentie:
+//     h = silu(x @ w1); y = h @ w2; x = x + 0.125 * y
+// De kern is in elk profiel letterlijk gelijk; alleen het profiel eromheen (budget, opslag,
+// tegel/batch-variant) verschilt. Zo blijft "1 Code, 1 Standard" controleerbaar via de checksum.
+dim B = 128
+dim D = 256
+dim H = 128
+dim ITERS = 10
+
+fn mlp_checksum(label: str) {
+    region mem(64.MB, @cpu) {
+        let mut x = mem.zeros<f64>[B, D]
+        let mut w1 = mem.zeros<f64>[D, H]
+        let mut w2 = mem.zeros<f64>[H, D]
+        for i in 0..B {
+            for j in 0..D {
+                x[i, j] = ((i * 7 + j * 3) % 17) as f64 / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i, j] = ((i * 3 + j * 2) % 11) as f64 / 64.0 - 0.078125
+            }
+        }
+        for it in 0..ITERS {
+            let h = silu(x @ w1)
+            let y = h @ w2
+            x = x + y * 0.125
+        }
+        let mut s: f64 = 0.0
+        let mut wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i, j]
+                s = s + v
+                wsum = wsum + v * ((i * D + j + 1) as f64)
+            }
+        }
+        let mut cs = mem.zeros<f64>[3]
+        cs[0] = x[0, 0]
+        cs[1] = s
+        cs[2] = wsum
+        print(label, cs)
+    }
+}
+
+// Compacte gewichtenopslag binnen een klein budget. Geeft het aantal bytes terug dat
+// f64, f16 en fp8 voor dezelfde [D, H]-gewichten nodig hebben.
+fn compacte_opslag() {
+    region vram(8.MB, @gpu) {
+        let mut w64 = vram.zeros<f64>[D, H]
+        for i in 0..D {
+            for j in 0..H {
+                w64[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        // compacte kopie: element voor element opslaan in f16 (2 bytes) en fp8 (1 byte)
+        let mut w16 = vram.zeros<f16>[D, H]
+        let mut w8 = vram.zeros<fp8>[D, H]
+        for i in 0..D {
+            for j in 0..H {
+                w16[i, j] = w64[i, j] as f16
+                w8[i, j] = w64[i, j] as fp8
+            }
+        }
+        print("opslag_f64", w64)
+        print("opslag_f16", w16)
+        print("opslag_fp8", w8)
+        print("bytes_f64", D * H * 8, "bytes_f16", D * H * 2, "bytes_fp8", D * H * 1)
+    }
+}
+
+fn main() {
+    print("profiel", "rtx3060-12gb", "budget_gb", 12, "tile", 32, "batch_max", 8, "opslag", "f16/fp8")
+    compacte_opslag()
+    mlp_checksum("checksum")
+}

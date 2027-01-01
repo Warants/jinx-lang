@@ -1,0 +1,106 @@
+// c_abi_bridge.jnx — C-ABI-integratiebrug in Jinx zelf.
+// Modelt het stabiele C-ABI-contract (zie INTEGRATIE_API.md):
+//   jx_abi_version() handshake, foutcodes, zero-copy buffer-beschrijving (jx_buf_t).
+// De tensorverwerking is de gedeelde MLP-stap; de checksum moet op elk OS gelijk zijn.
+module c_abi_bridge
+
+extern "C" {
+    fn strcmp(a: str, b: str) -> i32
+}
+
+// Gedeelde MLP-inferentiestap (identiek aan benchmarks/mlp_bench.jnx), ITERS keer, f64:
+//     h = silu(x @ w1); y = h @ w2; x = x + 0.125 * y
+// Geeft de checksum [x[0,0], som(x), gewogen som(x)] terug als tensor<f64>[3].
+dim B = 128
+dim D = 256
+dim H = 128
+dim ITERS = 10
+
+fn mlp_checksum(label: str) {
+    region mem(64.MB, @cpu) {
+        let mut x = mem.zeros<f64>[B, D]
+        let mut w1 = mem.zeros<f64>[D, H]
+        let mut w2 = mem.zeros<f64>[H, D]
+        for i in 0..B {
+            for j in 0..D {
+                x[i, j] = ((i * 7 + j * 3) % 17) as f64 / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i, j] = ((i * 3 + j * 2) % 11) as f64 / 64.0 - 0.078125
+            }
+        }
+        for it in 0..ITERS {
+            let h = silu(x @ w1)
+            let y = h @ w2
+            x = x + y * 0.125
+        }
+        let mut s: f64 = 0.0
+        let mut wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i, j]
+                s = s + v
+                wsum = wsum + v * ((i * D + j + 1) as f64)
+            }
+        }
+        let mut cs = mem.zeros<f64>[3]
+        cs[0] = x[0, 0]
+        cs[1] = s
+        cs[2] = wsum
+        print(label, cs)
+    }
+}
+
+// ABI-versie: hoofdversie moet gelijk zijn, subversie van de aanroeper mag lager zijn.
+fn jx_abi_version() -> i64 {
+    return 1 * 1000 + 0
+}
+
+// Handshake: 0 = JX_OK, 1 = JX_ERR_ABI_MISMATCH
+fn abi_handshake(host_major: i64, host_minor: i64) -> i64 {
+    let lib = jx_abi_version()
+    if host_major != lib / 1000 {
+        return 1
+    }
+    if host_minor > lib % 1000 {
+        return 1
+    }
+    return 0
+}
+
+// Buffercontrole zoals jx_buf_t: dtype-code 1 = f64, lengte in elementen, bytes = len * 8.
+// 0 = JX_OK, 2 = JX_ERR_DTYPE, 3 = JX_ERR_SHAPE, 4 = JX_ERR_NULL
+fn buf_check(dtype: i64, len: i64, bytes: i64, expect_len: i64) -> i64 {
+    if bytes <= 0 {
+        return 4
+    }
+    if dtype != 1 {
+        return 2
+    }
+    if len != expect_len {
+        return 3
+    }
+    if bytes != len * 8 {
+        return 3
+    }
+    return 0
+}
+
+fn main() {
+    print("abi_version", jx_abi_version())
+    print("handshake_1_0", abi_handshake(1, 0))
+    print("handshake_2_0", abi_handshake(2, 0))
+    print("buf_x_ok", buf_check(1, B * D, B * D * 8, B * D))
+    print("buf_x_bad_dtype", buf_check(0, B * D, B * D * 8, B * D))
+    print("buf_x_bad_shape", buf_check(1, B * D - 1, (B * D - 1) * 8, B * D))
+    let same = unsafe { strcmp("application/octet-stream", "application/octet-stream") }
+    print("binair_payload_type_herkend", same == 0)
+    mlp_checksum("checksum")
+}

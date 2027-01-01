@@ -1,0 +1,118 @@
+// atomic_chat_bridge.jnx — Atomic Chat-brug in Jinx (veilige modus).
+// Draait met een strikte resource-guard (max 1 actief model, max 4096 context-tokens,
+// max 64 MB region-budget) zodat zware lokale modellen de host (zoals de Mac) niet overbelasten.
+// Ondersteunt zowel OpenAI-compatibel JSON als binaire payload (application/octet-stream) over keep-alive.
+module atomic_chat_bridge
+
+extern "C" {
+    fn strcmp(a: str, b: str) -> i32
+}
+
+// Gedeelde MLP-inferentiestap (identiek aan benchmarks/mlp_bench.jnx), ITERS keer, f64:
+//     h = silu(x @ w1); y = h @ w2; x = x + 0.125 * y
+// Geeft de checksum [x[0,0], som(x), gewogen som(x)] terug als tensor<f64>[3].
+dim B = 128
+dim D = 256
+dim H = 128
+dim ITERS = 10
+
+// Veilige-modus limieten (harde bovengrenzen ter bescherming van de host):
+// max 64 MB region, max 4096 context-tokens, max 1 actief model tegelijk.
+fn safe_mode_toegestaan(ram_mb: i64, ctx_tokens: i64, actieve_modellen: i64) -> i64 {
+    if ram_mb <= 0 {
+        return 0
+    }
+    if ram_mb > 64 {
+        return 0
+    }
+    if ctx_tokens <= 0 {
+        return 0
+    }
+    if ctx_tokens > 4096 {
+        return 0
+    }
+    if actieve_modellen <= 0 {
+        return 0
+    }
+    if actieve_modellen > 1 {
+        return 0
+    }
+    return 1
+}
+
+fn mlp_checksum(label: str) {
+    region mem(64.MB, @cpu) {
+        let mut x = mem.zeros<f64>[B, D]
+        let mut w1 = mem.zeros<f64>[D, H]
+        let mut w2 = mem.zeros<f64>[H, D]
+        for i in 0..B {
+            for j in 0..D {
+                x[i, j] = ((i * 7 + j * 3) % 17) as f64 / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i, j] = ((i * 3 + j * 2) % 11) as f64 / 64.0 - 0.078125
+            }
+        }
+        for it in 0..ITERS {
+            let h = silu(x @ w1)
+            let y = h @ w2
+            x = x + y * 0.125
+        }
+        let mut s: f64 = 0.0
+        let mut wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i, j]
+                s = s + v
+                wsum = wsum + v * ((i * D + j + 1) as f64)
+            }
+        }
+        let mut cs = mem.zeros<f64>[3]
+        cs[0] = x[0, 0]
+        cs[1] = s
+        cs[2] = wsum
+        print(label, cs)
+    }
+}
+
+// Payload-keuze: 0 = JSON-float-array (tekst), 1 = binair octet-stream, -1 = niet ondersteund
+fn payload_kind(content_type: str) -> i64 {
+    let j = unsafe { strcmp(content_type, "application/json") }
+    if j == 0 {
+        return 0
+    }
+    let b = unsafe { strcmp(content_type, "application/octet-stream") }
+    if b == 0 {
+        return 1
+    }
+    return -1
+}
+
+fn handle(content_type: str, ram_mb: i64, ctx_tokens: i64, actieve_modellen: i64) {
+    if safe_mode_toegestaan(ram_mb, ctx_tokens, actieve_modellen) == 0 {
+        print("content_type", content_type, "status", 429, "reden", "veilige_modus_limiet")
+        return
+    }
+    let k = payload_kind(content_type)
+    if k < 0 {
+        print("content_type", content_type, "status", 415)
+        return
+    }
+    print("content_type", content_type, "status", 200, "binair", k == 1, "veilige_modus", true)
+    mlp_checksum("checksum")
+}
+
+fn main() {
+    print("atomic_chat_brug", "veilige_modus", "max_64MB", "max_4096_ctx", "max_1_model")
+    handle("application/json", 64, 4096, 1)
+    handle("application/octet-stream", 64, 4096, 1)
+    handle("application/octet-stream", 30000, 131072, 2)
+    handle("text/plain", 64, 4096, 1)
+}

@@ -1,0 +1,105 @@
+// plugin_loader.jnx — plugin-laadcontract in Jinx zelf.
+// Modelt: jx_plugin_init (handshake) -> jx_plugin_invoke (dispatch op opcode) -> jx_plugin_free.
+// Opcodes: 1 = MLP-inferentiestap, 2 = alleen checksum-lengte opvragen.
+module plugin_loader
+
+// Gedeelde MLP-inferentiestap (identiek aan benchmarks/mlp_bench.jnx), ITERS keer, f64:
+//     h = silu(x @ w1); y = h @ w2; x = x + 0.125 * y
+// Geeft de checksum [x[0,0], som(x), gewogen som(x)] terug als tensor<f64>[3].
+dim B = 128
+dim D = 256
+dim H = 128
+dim ITERS = 10
+
+fn mlp_checksum(label: str) {
+    region mem(64.MB, @cpu) {
+        let mut x = mem.zeros<f64>[B, D]
+        let mut w1 = mem.zeros<f64>[D, H]
+        let mut w2 = mem.zeros<f64>[H, D]
+        for i in 0..B {
+            for j in 0..D {
+                x[i, j] = ((i * 7 + j * 3) % 17) as f64 / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i, j] = ((i * 5 + j * 11) % 13) as f64 / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i, j] = ((i * 3 + j * 2) % 11) as f64 / 64.0 - 0.078125
+            }
+        }
+        for it in 0..ITERS {
+            let h = silu(x @ w1)
+            let y = h @ w2
+            x = x + y * 0.125
+        }
+        let mut s: f64 = 0.0
+        let mut wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i, j]
+                s = s + v
+                wsum = wsum + v * ((i * D + j + 1) as f64)
+            }
+        }
+        let mut cs = mem.zeros<f64>[3]
+        cs[0] = x[0, 0]
+        cs[1] = s
+        cs[2] = wsum
+        print(label, cs)
+    }
+}
+
+struct Plugin {
+    naam: str,
+    abi: i64,
+    geladen: bool,
+}
+
+// jx_plugin_init: 0 = JX_OK, 1 = JX_ERR_ABI_MISMATCH
+fn plugin_init(p: Plugin, host_abi: i64) -> i64 {
+    if p.abi != host_abi {
+        return 1
+    }
+    return 0
+}
+
+// jx_plugin_invoke: 0 = JX_OK, 5 = JX_ERR_NOT_LOADED, 6 = JX_ERR_UNKNOWN_OP
+fn plugin_invoke(p: Plugin, opcode: i64) -> i64 {
+    if p.geladen == false {
+        return 5
+    }
+    if opcode == 1 {
+        mlp_checksum("checksum")
+        return 0
+    }
+    if opcode == 2 {
+        print("checksum_len", 3)
+        return 0
+    }
+    return 6
+}
+
+fn plugin_free(p: Plugin) -> Plugin {
+    return Plugin { naam: p.naam, abi: p.abi, geladen: false }
+}
+
+fn main() {
+    let mut p = Plugin { naam: "mlp_plugin", abi: 1, geladen: false }
+    let rc_init = plugin_init(p, 1)
+    print("plugin", p.naam, "init", rc_init)
+    print("invoke_voor_laden", plugin_invoke(p, 1))
+    if rc_init == 0 {
+        p = Plugin { naam: p.naam, abi: p.abi, geladen: true }
+    }
+    print("invoke_len", plugin_invoke(p, 2))
+    print("invoke_mlp", plugin_invoke(p, 1))
+    print("invoke_onbekend", plugin_invoke(p, 99))
+    print("init_verkeerde_abi", plugin_init(p, 2))
+    p = plugin_free(p)
+    print("na_free_geladen", p.geladen)
+    print("invoke_na_free", plugin_invoke(p, 1))
+}

@@ -1,0 +1,22 @@
+datum: 2026-12-27 21:17 CET
+cpu: Intel(R) Xeon(R) Processor (8 logische CPUs)
+os: Linux 6.12.120+ x86_64 GNU/Linux
+cc: cc (Debian 14.2.0-19) 14.2.0
+c++: Debian clang version 19.1.7 (3+b1)
+rustc: rustc 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)
+python: Python 3.13.5
+numpy: 2.5.5
+jinx_frontend_s (mediaan van 5x jinx ir): 0.012295091000851244
+jinx_codegen_via_aftrek_s (wandtijd emit-c - cc -O2 - runtime; binnen meetruis): 0.005055163995595635
+python_import_numpy_s (mediaan van 3): 0.076512
+python_start_s (mediaan van 3): 0.013102
+jinx_run_emitc_wall_s: 1.1154067370080156
+cc_O2_op_gegenereerde_C_s: 0.68860157301242
+cc_O3_op_gegenereerde_C_s: 1.1046226210019086
+clang_O3_op_gegenereerde_C_s: 0.44216801700531505
+clang: Debian clang version 19.1.7 (3+b1)
+bronbestand_bytes: jnx=1594 cpp=1804 rs=1764 py=1079 gegenereerde_c=47226
+nvidia-smi: niet aanwezig
+nvcc: niet aanwezig
+mojo: niet aanwezig
+checksums_alle_gelijk: 1

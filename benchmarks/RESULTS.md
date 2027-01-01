@@ -107,3 +107,19 @@ Aanvullende metingen uit dezelfde run:
 | **Rust** | `rustup` + `rustc` + `cargo` | **Niets** (standalone binary, ~420 KB gestript) | `0,097 s`, `5,9 MiB` RSS | **Ja**, met `rustc` geïnstalleerd. |
 | **CUDA** | NVIDIA CUDA Toolkit (`nvcc`) + NVIDIA-driver | NVIDIA GPU + CUDA-driver/runtime | *Niet meetbaar op CPU-box* | **Nee** (NVIDIA-only; niet op Apple Silicon, wel op Windows RTX 3060). |
 | **Mojo** | Modular SDK / `magic` | Mojo-runtime / Modular-toolchain | *Niet meetbaar op CPU-box* | **Alleen na installatie Modular SDK** (niet standaard aanwezig). |
+
+## Cross-platform compiler/matmul-optimalisatie (vóór vs ná)
+
+Optimalisatie: `jinx run` gebruikt nu `-O3` (MSVC blijft `/O2`), en `jx_matmul` gebruikt voor f64/f32 i-k-j-volgorde met 64x64-tiling en `restrict` (standaard C11).
+
+| Variant | Vóór (s) | Ná (s) |
+|---|---:|---:|
+| Jinx `jinx run` (vóór cc -O2, ná cc -O3) | 0,4218 | 0,0331 |
+| Jinx gegenereerde C11, gcc -O3 | 0,1246 | 0,0347 |
+| Jinx gegenereerde C11, clang -O3 (macOS-compiler) | 0,4164 | 0,0288 |
+| C++17 clang++ -O3 | 0,0956 | 0,0954 |
+| Rust opt-level=3 | 0,0970 | 0,0950 |
+
+Checksum vóór en ná identiek: `[-0.484567265835795, -0.446649884426798, -4344.68062468107]`. Alles gemeten op de Linux-box. macOS M2 Max en Windows zijn niet uitgevoerd; `x86_64-w64-mingw32-gcc -O3` compileert de gegenereerde C wel schoon (cross-compile, niet uitgevoerd).
+
+Integratie-benchmarks: zie `integration/INTEGRATION_RESULTS.md`.
