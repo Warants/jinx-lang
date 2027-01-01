@@ -121,11 +121,19 @@ def input_tensor():
     return [((i * 7 + j * 3) % 17) / 16.0 - 0.5 for i in range(128) for j in range(256)]
 
 def hwm_kb():
-    with open("/proc/self/status") as f:
-        for line in f:
-            if line.startswith("VmHWM:"):
-                return int(line.split()[1])
-    return 0
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    # macOS has no /proc. ru_maxrss is bytes on Darwin and kilobytes on Linux.
+    import resource
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":
+        return int(rss // 1024)
+    return int(rss)
 
 # Optimalisatie: TCP_NODELAY op server en client voorkomt de Nagle/delayed-ACK-vertraging
 # (~40 ms per verzoek) op persistente keep-alive-verbindingen.

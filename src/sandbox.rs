@@ -273,7 +273,7 @@ pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
             }
         }
         // macOS cannot enforce RLIMIT_AS. Sample phys_footprint and stop the process group
-        // when it exceeds --max-mem-mb. This is sampled, so a spike between polls can overshoot.
+        // when it exceeds --max-mem-mb. Poll quickly so a short allocation is still observed.
         #[cfg(target_os = "macos")]
         if lim.max_mem_mb > 0 && !lim.debug {
             if let Some(bytes) = sys::phys_footprint(child.id()) {
@@ -289,6 +289,10 @@ pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(10));
+        #[cfg(target_os = "macos")]
+        let poll_ms = if lim.max_mem_mb > 0 && !lim.debug { 1 } else { 10 };
+        #[cfg(not(target_os = "macos"))]
+        let poll_ms = 10;
+        std::thread::sleep(Duration::from_millis(poll_ms));
     }
 }

@@ -14,6 +14,18 @@ pos=0; neg=0; irt=0; run=0; reg=0; failed=0
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 bad() { echo "FAIL  $*"; failed=$((failed+1)); }
+# Stop a stuck command so one hang cannot stall the suite. Exit 124 means the limit was hit.
+with_timeout() {
+  local secs=$1; shift
+  python3 -c 'import subprocess,sys
+secs=int(sys.argv[1])
+try:
+    raise SystemExit(subprocess.run(sys.argv[2:], timeout=secs).returncode)
+except subprocess.TimeoutExpired:
+    sys.stderr.write("timeout after %s s: %s\n" % (secs, " ".join(sys.argv[2:])))
+    raise SystemExit(124)
+' "$secs" "$@"
+}
 
 # extern "C" is veilig-by-default uit; legitieme extern-bestanden draaien met de opt-in --allow-extern.
 ext() { if grep -q '^extern ' "$1"; then echo --allow-extern; fi; }
@@ -281,7 +293,7 @@ fi
 # hardwareprofielen: check + run + identieke checksum
 for p in profiles/*.jnx; do
   [ "$p" = profiles/resource_balancer.jnx ] && continue   # beslislogica zonder MLP-checksum; apart getest
-  if "$JINX" check "$p" >/dev/null 2>&1 && "$JINX" run "$p" 2>/dev/null | tr -d '\r' | grep -qF 'checksum [-0.484567265835795, -0.446649884426798, -4344.68062468107]'; then echo "PASS  run   $p (check ok, checksum gelijk aan benchmarks/mlp_bench.jnx)"; rt=$((rt+1)); else bad "profiel $p"; fi
+  if "$JINX" check "$p" >/dev/null 2>&1 && "$JINX" run "$p" >"$T/prof.out" 2>"$T/prof.err" && tr -d '\r' < "$T/prof.out" | grep -qF 'checksum [-0.484567265835795, -0.446649884426798, -4344.68062468107]'; then echo "PASS  run   $p (check ok, checksum gelijk aan benchmarks/mlp_bench.jnx)"; rt=$((rt+1)); else bad "profiel $p"; cat "$T/prof.out" "$T/prof.err"; fi
 done
 
 # --- GB-58: extern veilig-by-default, gevaarlijke symbolen, signaturen, grootte/NUL, audit-json, build --shared ---
@@ -380,7 +392,7 @@ if [ $MSVC -eq 0 ]; then
   if [ "$("$JINX" run --debug examples/01_hello_tensor.jnx 2>/dev/null | tr -d '\r')" = "$(printf 'score = 300.0\nc = [11.0, 22.0, 33.0, 44.0]')" ]; then echo "PASS  debug jinx run --debug geeft exact dezelfde uitvoer als release"; rt=$((rt+1)); else bad "debug uitvoer wijkt af"; fi
 fi
 if "$JINX" check profiles/resource_balancer.jnx >/dev/null && "$JINX" run profiles/resource_balancer.jnx 2>/dev/null | grep -q 'mac_tweede_zwaar_desktop_online doel 3 vrij_pct 50 zwaar true besluit 3 verplaatsen_naar_desktop' && "$JINX" run profiles/resource_balancer.jnx 2>/dev/null | grep -q 'mac_laag_geheugen_licht doel 3 vrij_pct 17 zwaar false besluit 4 terugschalen_licht'; then echo "PASS  run   profiles/resource_balancer.jnx: max 1 zwaar model op Mac, verplaatsen/pauzeren onder 25% vrij"; rt=$((rt+1)); else bad "resource_balancer"; fi
-if "$JINX" check benchmarks/gguf/embedded_mlp.jnx >/dev/null && "$JINX" run benchmarks/gguf/embedded_mlp.jnx 2>/dev/null | grep -qF 'checksum [-0.484567265835795, -0.446649884426798, -4344.68062468107]'; then echo "PASS  run   benchmarks/gguf/embedded_mlp.jnx: checksum bit-identiek"; rt=$((rt+1)); else bad "embedded_mlp.jnx"; fi
+if "$JINX" check benchmarks/gguf/embedded_mlp.jnx >/dev/null && "$JINX" run benchmarks/gguf/embedded_mlp.jnx >"$T/emb.out" 2>"$T/emb.err" && grep -qF 'checksum [-0.484567265835795, -0.446649884426798, -4344.68062468107]' "$T/emb.out"; then echo "PASS  run   benchmarks/gguf/embedded_mlp.jnx: checksum bit-identiek"; rt=$((rt+1)); else bad "embedded_mlp.jnx"; cat "$T/emb.out" "$T/emb.err"; fi
 if [ $MSVC -eq 0 ] && [ "$EXE" = "" ]; then
   cat > "$T/gguf_test.c" <<'EOF'
 #include "runtime/jx_gguf.h"
@@ -403,7 +415,7 @@ int main(int argc, char **argv) {
     {
         uint8_t d[32]; char hx[65]; int i;
         jx_sha256((const uint8_t *)"abc", 3, d);
-        for (i = 0; i < 32; i++) sprintf(hx + 2 * i, "%02x", d[i]);
+        for (i = 0; i < 32; i++) snprintf(hx + 2 * i, 3, "%02x", d[i]);
         printf("sha256abc=%s\n", hx);
     }
     return 0;
@@ -636,7 +648,7 @@ EOF
     if [ $r0 -eq 0 ] && [ $r1 -eq 1 ] && [ $r2 -eq 1 ] && [ $r3 -eq 5 ] && [ $r4 -eq 4 ] && [ $r5 -eq 2 ] && ! grep -q 'ERROR\|runtime error' "$T/plerr"; then echo "PASS  plug  W1: C11-lader jx_plugin_load_verified laadt alleen absoluut + juiste pin; relatief/kale naam/foute pin/geen pin/symlink geweigerd (ASan/UBSan schoon)"; rt=$((rt+1)); else bad "W1 C-lader (rc $r0 $r1 $r2 $r3 $r4 $r5)"; cat "$T/ccerr" "$T/plerr"; fi
   else bad "W1 C-lader bouwen"; cat "$T/ccerr"; fi
   DL=""; [ "$OS" = Darwin ] || DL="-ldl"
-  if "$CC" -std=gnu11 -O2 -Wall -Wextra -Werror benchmarks/integration/bench_native.c benchmarks/integration/build/mlp.o benchmarks/integration/build/jx_export.o runtime/jx_plugin_load.c -o "$T/bn" $DL -lm 2>"$T/ccerr" && (cd benchmarks/integration && "$T/bn" plugin_load 2 2>/dev/null | grep -qF '[-0.484567265835795, -0.446649884426798, -4344.68062468107]') && ! grep -q 'dlopen(' benchmarks/integration/bench_native.c benchmarks/integration/bench_transport.c; then echo "PASS  plug  W1: bench_native laadt de plugin via de geverifieerde lader (geen directe dlopen meer), checksum gelijk"; rt=$((rt+1)); else bad "W1 bench_native"; cat "$T/ccerr"; fi
+  if "$CC" -std=gnu11 -O2 -Wall -Wextra -Werror benchmarks/integration/bench_native.c benchmarks/integration/build/mlp.o benchmarks/integration/build/jx_export.o runtime/jx_plugin_load.c -o "$T/bn" $DL -lm 2>"$T/ccerr" && (cd benchmarks/integration && with_timeout 30 "$T/bn" plugin_load 2 >"$T/bn.out" 2>"$T/bn.err" && grep -qF '[-0.484567265835795, -0.446649884426798, -4344.68062468107]' "$T/bn.out") && ! grep -q 'dlopen(' benchmarks/integration/bench_native.c benchmarks/integration/bench_transport.c; then echo "PASS  plug  W1: bench_native laadt de plugin via de geverifieerde lader (geen directe dlopen meer), checksum gelijk"; rt=$((rt+1)); else bad "W1 bench_native"; cat "$T/ccerr" "$T/bn.out" "$T/bn.err" 2>/dev/null; fi
 fi
 # B1/B2/B3: HTTP-benchmarkserver
 if [ -f benchmarks/integration/build/libjinx_mlp.so ] && command -v python3 >/dev/null 2>&1; then
@@ -646,15 +658,20 @@ here = "benchmarks/integration"
 port = 20000 + os.getpid() % 20000
 srv = subprocess.Popen([sys.executable, os.path.join(here, "bench_integration.py"), "serve", str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def req(raw):
-    s = socket.create_connection(("127.0.0.1", port), 5); s.sendall(raw); s.settimeout(5)
     data = b""
     try:
-        while True:
-            c = s.recv(65536)
-            if not c: break
-            data += c
-    except socket.timeout: pass
-    s.close(); return data
+        s = socket.create_connection(("127.0.0.1", port), 5); s.sendall(raw); s.settimeout(5)
+        try:
+            while True:
+                c = s.recv(65536)
+                if not c: break
+                data += c
+        except (socket.timeout, ConnectionResetError, BrokenPipeError):
+            pass
+        s.close()
+    except OSError:
+        pass
+    return data
 try:
     for _ in range(500):
         try: socket.create_connection(("127.0.0.1", port), 0.1).close(); break
@@ -692,9 +709,13 @@ try:
         print("\n".join(fails)); sys.exit(1)
     print("alle randgevallen kloppen")
 finally:
-    srv.terminate(); srv.wait()
+    srv.terminate()
+    try:
+        srv.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        srv.kill(); srv.wait()
 EOF
-  if python3 "$T/http_test.py" >"$T/http.out" 2>&1; then echo "PASS  http  B1/B2/B3: benchmarkserver weigert vreemde Host/Origin (403), ongeldige JSON/UTF-8/Content-Length (400), body > 16 MiB (413); nosniff, no-store en Content-Type op elke response"; rt=$((rt+1)); else bad "B1/B2/B3 benchmarkserver"; cat "$T/http.out"; fi
+  if with_timeout 60 python3 "$T/http_test.py" >"$T/http.out" 2>&1; then echo "PASS  http  B1/B2/B3: benchmarkserver weigert vreemde Host/Origin (403), ongeldige JSON/UTF-8/Content-Length (400), body > 16 MiB (413); nosniff, no-store en Content-Type op elke response"; rt=$((rt+1)); else bad "B1/B2/B3 benchmarkserver"; cat "$T/http.out"; fi
   bok=1
   for p in comfy_json_http obsidian_http_keepalive atomic_http_newconn_json atomic_http_keepalive_binary; do
     python3 benchmarks/integration/bench_integration.py $p 3 2>/dev/null | grep -qF '[-0.484567265835795, -0.446649884426798, -4344.68062468107]' || { bok=0; bad "HTTP-benchmark $p"; }
@@ -815,15 +836,20 @@ here = "benchmarks/integration"
 port = 22000 + os.getpid() % 20000
 srv = subprocess.Popen([sys.executable, os.path.join(here, "bench_integration.py"), "serve", str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def req(raw):
-    s = socket.create_connection(("127.0.0.1", port), 5); s.sendall(raw); s.settimeout(5)
     data = b""
     try:
-        while True:
-            c = s.recv(65536)
-            if not c: break
-            data += c
-    except socket.timeout: pass
-    s.close(); return data
+        s = socket.create_connection(("127.0.0.1", port), 5); s.sendall(raw); s.settimeout(5)
+        try:
+            while True:
+                c = s.recv(65536)
+                if not c: break
+                data += c
+        except (socket.timeout, ConnectionResetError, BrokenPipeError):
+            pass
+        s.close()
+    except OSError:
+        pass
+    return data
 fails = []
 try:
     for _ in range(500):
@@ -855,7 +881,11 @@ try:
         r, line = status(mk(b"GET", path))
         if not (" 400 " in line + " " or " 404 " in line + " "): fails.append("GET %s: %s (verwacht 400/404)" % (path, line))
 finally:
-    srv.terminate(); srv.wait()
+    srv.terminate()
+    try:
+        srv.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        srv.kill(); srv.wait()
 # SHA-256 vóór ctypes.CDLL
 lib = os.path.realpath(os.path.join(here, "build", "libjinx_mlp.so"))
 pin = lib + ".sha256"
@@ -883,7 +913,7 @@ if fails:
     print("\n".join(fails)); sys.exit(1)
 print("ok")
 EOF
-  if python3 "$T/path_test.py" >"$T/path.out" 2>&1; then echo "PASS  http  benchmarkserver: exacte route-allowlist; POST /../etc/passwd, POST /..%2f, ../-varianten, %%2e, backslash en onbekende routes geven 400/404 (nooit 200) met nosniff/no-store/JSON; bibliotheek wordt vóór ctypes.CDLL op SHA-256-pin gecontroleerd (relatief pad, .., symlink, foute/ontbrekende pin en gewijzigde bibliotheek geweigerd)"; rt=$((rt+1)); else bad "benchmarkserver pad-traversal/SHA-256"; cat "$T/path.out"; fi
+  if with_timeout 60 python3 "$T/path_test.py" >"$T/path.out" 2>&1; then echo "PASS  http  benchmarkserver: exacte route-allowlist; POST /../etc/passwd, POST /..%2f, ../-varianten, %%2e, backslash en onbekende routes geven 400/404 (nooit 200) met nosniff/no-store/JSON; bibliotheek wordt vóór ctypes.CDLL op SHA-256-pin gecontroleerd (relatief pad, .., symlink, foute/ontbrekende pin en gewijzigde bibliotheek geweigerd)"; rt=$((rt+1)); else bad "benchmarkserver pad-traversal/SHA-256"; cat "$T/path.out"; fi
 fi
 rm -rf "$T"
 

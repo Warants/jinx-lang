@@ -30,14 +30,16 @@ impl TempDir {
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
             let salt = { let x = Box::new(0u8); (&*x as *const u8 as usize) ^ (attempt as usize).wrapping_mul(0x9E37_79B9) };
             let path = base.join(format!("jinx-run-{}-{}-{:x}-{}", std::process::id(), nanos, salt, attempt));
-            let mut b = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); }
             let created = {
                 #[cfg(windows)]
                 { win_temp::create_private_dir(&base, &path) }
                 #[cfg(not(windows))]
-                { b.create(&path) }
+                {
+                    let mut b = std::fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); }
+                    b.create(&path)
+                }
             };
             match created {
                 Ok(()) => return Ok(TempDir { path }),
