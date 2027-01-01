@@ -447,54 +447,13 @@ EOF
   else bad "gguf test build"; cat "$T/ccerr"; fi
 fi
 if grep -nE '\.unwrap\(\)|\.expect\(' src/*.rs | grep -v 'self\.expect(' | grep -q .; then bad "unwrap/expect in productiepaden"; grep -nE '\.unwrap\(\)|\.expect\(' src/*.rs | grep -v 'self\.expect('; else echo "PASS  laag8 geen .unwrap()/.expect() meer in src/*.rs (parser-methode expect() geeft Result terug)"; rt=$((rt+1)); fi
-# --- GB-62: PHP-laag (web/HTML), SQL-laag (data) en JavaScript-laag (JSON/JS-bridge) ---
-for f in examples/06_web_php.jnx examples/07_data_sql.jnx examples/08_json_js.jnx integrations/js_bridge.jnx; do
-  if "$JINX" check "$f" >/dev/null 2>&1 && "$JINX" run "$f" >/dev/null 2>&1; then echo "PASS  run   $f (jinx check + jinx run)"; rt=$((rt+1)); else bad "check/run $f"; fi
+# --- Removed builtins: SQL, JSON, HTML/CSS, PHP/web, HTTP client, shell/regex/config are no longer part of JNX ---
+for b in 'sql_create("t")' 'json_escape("a")' 'html_escape("a")' 'html_tag("p", "a")' 'css_rule("p", "color", "red")' 'http_response(200, "text/html", "a")' 'http_url_safe("https://example.com")' 'config_get("a: 1", "a")' 'regex_match("a", "a")' 'shell_quote("a")' 'schema_check_type("1", "int")'; do
+  printf 'module neg\nfn main() {\n    print(%s)\n}\n' "$b" > "$T/negremoved.jnx"
+  if ! "$JINX" check "$T/negremoved.jnx" >/dev/null 2>"$T/negerr" && grep -qF "unknown function" "$T/negerr"; then echo "PASS  fail  removed builtin ${b%%(*} is rejected as an unknown function"; neg=$((neg+1)); else bad "removed builtin ${b%%(*} still accepted"; cat "$T/negerr"; fi
 done
-web_out=$("$JINX" run examples/06_web_php.jnx 2>/dev/null | tr -d '\r')
-if grep -qF 'Hello, &lt;script&gt;alert(1)&lt;/script&gt;' <<<"$web_out" && ! grep -qF '<h1>Hello, <script>' <<<"$web_out"; then echo "PASS  php   XSS-payload <script>alert(1)</script> wordt door html_escape geneutraliseerd"; rt=$((rt+1)); else bad "XSS niet geneutraliseerd"; fi
-if grep -qF 'John &amp; &#39;Johnson&#39; &lt;b&gt;' <<<"$web_out"; then echo "PASS  php   html_escape escapet ook &, ' en <"; rt=$((rt+1)); else bad "html_escape & ' <"; fi
-if [ "$(grep -c '^X-Content-Type-Options: nosniff$' <<<"$web_out")" -eq 5 ] && [ "$(grep -c '^X-Frame-Options: DENY$' <<<"$web_out")" -eq 5 ]; then echo "PASS  php   http_response zet altijd X-Content-Type-Options: nosniff en X-Frame-Options: DENY"; rt=$((rt+1)); else bad "veilige headers ontbreken"; fi
-if ! grep -q 'Set-Cookie' <<<"$web_out" && [ "$(grep -c '^HTTP/1.1 400 Bad Request$' <<<"$web_out")" -eq 2 ]; then echo "PASS  php   CRLF-header-injectie en ongeldige status geweigerd met vaste 400-respons"; rt=$((rt+1)); else bad "CRLF-injectie niet geweigerd"; fi
-sql_out=$("$JINX" run examples/07_data_sql.jnx 2>/dev/null | tr -d '\r')
-if grep -qF 'injection count: 0' <<<"$sql_out" && grep -qF 'count utrecht: 2' <<<"$sql_out" && grep -qF 'literal row: 3 true count: 1' <<<"$sql_out"; then echo "PASS  sql   SQL-injectie (' OR '1'='1) lekt geen extra rijen (0 treffers; letterlijke waarde matcht alleen zichzelf)"; rt=$((rt+1)); else bad "SQL-injectie test"; echo "$sql_out"; fi
-if grep -qF 'revenue utrecht: 200.5' <<<"$sql_out" && grep -qF 'alice | utrecht | 120.5' <<<"$sql_out"; then echo "PASS  sql   geparametriseerde select en aggregatie (SUM) geven het juiste resultaat"; rt=$((rt+1)); else bad "sql select/sum"; fi
-cat > "$T/sql_extra.jnx" <<'EOF'
-module sql_extra
-fn main() {
-    let t: i64 = sql_create("t")
-    let c: i64 = sql_add_column(t, "v")
-    let r: i64 = sql_insert_begin(t)
-    let s: bool = sql_insert_set(t, "v", "a")
-    print(c, r, s, sql_count_where(t, "v", "a' OR '1'='1"), sql_count_where(t, "v", "a"), sql_count_where(t, "bestaat_niet", "a"), sql_count_where(99, "v", "a"))
-    print(sql_escape("a' OR '1'='1"))
-}
-EOF
-sx=$("$JINX" run "$T/sql_extra.jnx" 2>/dev/null | tr -d '\r')
-if [ "$sx" = "$(printf "0 0 true 0 1 -1 -1\n'a'' OR ''1''=''1'")" ]; then echo "PASS  sql   onbekende kolom en ongeldige tabel geven -1; sql_escape verdubbelt quotes"; rt=$((rt+1)); else bad "sql extra: '$sx'"; fi
-js_out=$("$JINX" run examples/08_json_js.jnx 2>/dev/null | tr -d '\r')
-if command -v node >/dev/null 2>&1; then
-  if node -e 'const d=JSON.parse(process.argv[1]); if (d.name !== "</script><script>alert(1)</script>") process.exit(1); if (process.argv[1].includes("<")) process.exit(2);' "$js_out" && ! grep -q '<' <<<"$js_out"; then echo "PASS  js    examples/08_json_js.jnx: geldige JSON (JSON.parse) zonder '<' (</script>-uitbraak onmogelijk)"; rt=$((rt+1)); else bad "json 08"; echo "$js_out"; fi
-  if node integrations/jinx_client.mjs >"$T/jsc" 2>&1 && grep -qF 'JSON geldig, versie 1' "$T/jsc" && ! grep -vE '^[[:space:]]*//' integrations/jinx_client.mjs | grep -qE '\beval\(|innerHTML|new Function'; then echo "PASS  js    integrations/jinx_client.mjs leest het JSON-contract van js_bridge.jnx (zonder eval/innerHTML)"; rt=$((rt+1)); else bad "js client"; cat "$T/jsc"; fi
-  if node --input-type=module -e 'const m = await import("./integrations/jinx_client.mjs"); for (const b of ["[]", "{\"versie\":2}", "geen json", "{\"versie\":1,\"gebruiker\":1}"]) { let t = false; try { m.parseJinxJson(b) } catch { t = true } if (!t) { console.error("geaccepteerd:", b); process.exit(1) } }' 2>"$T/jsn"; then echo "PASS  js    jinx_client weigert ongeldige JSON, verkeerde versie, niet-object en verkeerd veldtype"; rt=$((rt+1)); else bad "js client negatief"; cat "$T/jsn"; fi
-else
-  echo "SKIP  js    node niet beschikbaar"
-fi
-if "$JINX" build --shared integrations/js_bridge.jnx -o "$T/jsb.so" >/dev/null 2>&1 && [ -f "$T/jsb.so" ]; then echo "PASS  build jinx build --shared integrations/js_bridge.jnx (C-ABI voor JS/Node)"; rt=$((rt+1)); else bad "build --shared js_bridge"; fi
-for spec in 'html_escape(1)|moet str zijn' 'http_response("200", "a", "b")|moet een geheel getal zijn' 'json_escape("a", "b")|verwacht 1 argument' 'sql_count_where(1, "a")|verwacht 3 argument'; do
-  src=${spec%%|*}; want=${spec#*|}
-  printf 'module neg\nfn main() {\n    print(%s)\n}\n' "$src" > "$T/negweb.jnx"
-  if ! "$JINX" check "$T/negweb.jnx" >/dev/null 2>"$T/negerr" && grep -qF "$want" "$T/negerr"; then echo "PASS  fail  $src geweigerd ($want)"; rt=$((rt+1)); else bad "negatieve typecheck $src"; cat "$T/negerr"; fi
-done
-gb_ok=1
-for f in examples/06_web_php.jnx examples/07_data_sql.jnx examples/08_json_js.jnx integrations/js_bridge.jnx; do
-  "$JINX" run "$f" --emit-c "$T/gb.c" --force >/dev/null 2>&1 || { gb_ok=0; bad "emit-c $f"; continue; }
-  cbuild "$T/gb" "$T/gb.c" -std=c11 -O2 -Wall -Wextra -Werror 2>"$T/ccerr" || { gb_ok=0; bad "strict C11 $f"; cat "$T/ccerr"; }
-  if [ $MSVC -eq 0 ] && cbuild "$T/gbs" "$T/gb.c" -std=c11 -O1 -g $SAN_LEAK -fno-sanitize-recover=all 2>/dev/null; then
-    "$T/gbs$EXE" >/dev/null 2>"$T/gberr" && ! grep -q 'ERROR\|runtime error' "$T/gberr" || { gb_ok=0; bad "sanitizer $f"; head -3 "$T/gberr"; }
-  fi
-done
-if [ $gb_ok -eq 1 ]; then echo "PASS  c11   PHP/SQL/JS-bestanden: -Wall -Wextra -Werror en ASan/LSan/UBSan schoon"; rt=$((rt+1)); fi
+printf 'fn main() {\n    let s = "JNX" + " core"\n    print(s, s == "JNX core", s.len)\n}\n' > "$T/strcore.jnx"
+if [ "$("$JINX" run "$T/strcore.jnx" 2>/dev/null | tr -d '\r')" = "JNX core true 8" ]; then echo "PASS  run   core string basics kept: concatenation (+), byte-exact equality (==) and .len"; rt=$((rt+1)); else bad "core string basics"; fi
 
 
 # --- GB-63: Hermes-fixes (sandbox/timeout, container-run, Ed25519, FP8-referentie, HackingCheck) ---
@@ -765,79 +724,6 @@ EOF
   done
   if [ $bok -eq 1 ]; then echo "PASS  http  B1/B3: de vier HTTP-benchmarkpaden werken nog en geven dezelfde checksum"; rt=$((rt+1)); fi
 fi
-
-# --- GB-64: CSS, HTML-markup, HTTP-client-bouwstenen, YAML/TOML, lineaire regex, shell, schemavalidatie ---
-for f in examples/09_style_css_html.jnx examples/10_http_curl_client.jnx examples/11_config_regex_shell.jnx; do
-  if "$JINX" check "$f" >/dev/null 2>&1 && "$JINX" run "$f" >/dev/null 2>&1; then echo "PASS  run   $f (jinx check + jinx run)"; rt=$((rt+1)); else bad "check/run $f"; fi
-done
-css_out=$("$JINX" run examples/09_style_css_html.jnx 2>/dev/null | tr -d '\r')
-if grep -qxF 'body { background-color: #101418; }' <<<"$css_out" && grep -qxF '.card > h1 { color: rgb(255, 200, 0); }' <<<"$css_out"; then echo "PASS  css   css_rule bouwt veilige CSS-regels"; rt=$((rt+1)); else bad "css_rule positief"; echo "$css_out"; fi
-if [ "$(grep -cE '^css (javascript|expression|import|style breakout|selector injection): \[  \]$' <<<"$css_out")" -eq 5 ] && grep -qxF 'dangerous escaped: [  ]' <<<"$css_out" && ! grep -qi 'javascript:alert' <<<"$css_out"; then echo "PASS  css   javascript:, expression(, @import, </style> en selector-injectie geweigerd"; rt=$((rt+1)); else bad "css injectie niet geweigerd"; echo "$css_out"; fi
-if grep -qxF 'escaped: red\3b \20 \7d \20 body\20 \7b \20 color\3a \20 blue' <<<"$css_out"; then echo "PASS  css   css_escape escapet ; } { : en spatie als \\HH"; rt=$((rt+1)); else bad "css_escape"; echo "$css_out"; fi
-if grep -qxF '<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>' <<<"$css_out" && grep -qxF '<li>John &amp; &#39;Johnson&#39; &lt;b&gt;</li>' <<<"$css_out" && [ "$(grep -cE '^(script tag|iframe tag|handler in tag): \[  \]$' <<<"$css_out")" -eq 3 ] && ! grep -q '<script>' <<<"$css_out"; then echo "PASS  html  html_tag escapet inhoud (XSS <script> geneutraliseerd); script/iframe/on*-handler in tag geweigerd"; rt=$((rt+1)); else bad "html_tag"; echo "$css_out"; fi
-http_out=$("$JINX" run examples/10_http_curl_client.jnx 2>/dev/null | tr -d '\r')
-if [ "$(grep -c '^safe: .* -> true$' <<<"$http_out")" -eq 2 ] && [ "$(grep -c '^ssrf: .* -> false$' <<<"$http_out")" -eq 13 ] && grep -qxF 'X-Injected: 1 -> false' <<<"$http_out" && ! grep -q '^ssrf: .* -> true$' <<<"$http_out"; then echo "PASS  http  http_url_safe: publieke http(s) toegestaan; 169.254.169.254, file://, gopher://, javascript:, loopback, ::1, privé-IP's, decimaal/hex-IP, userinfo en CRLF geblokkeerd"; rt=$((rt+1)); else bad "http_url_safe"; echo "$http_out"; fi
-if grep -qxF 'GET /v1/status HTTP/1.1' <<<"$http_out" && grep -qxF 'Host: api.example.com' <<<"$http_out" && [ "$(grep -cE 'rejected: \[  \]$' <<<"$http_out")" -eq 4 ] && [ "$(grep -c 'X-Injected' <<<"$http_out")" -eq 1 ]; then echo "PASS  http  http_request_build bouwt GET-verzoek; TRACE, CRLF in host/pad en privé-host geweigerd"; rt=$((rt+1)); else bad "http_request_build"; echo "$http_out"; fi
-cfg_out=$("$JINX" run examples/11_config_regex_shell.jnx 2>/dev/null | tr -d '\r')
-if grep -qxF 'yaml port: 8080 host: example.com name: jnx-demo' <<<"$cfg_out" && grep -qxF 'toml port: 9090 email: admin@example.com active: true' <<<"$cfg_out" && grep -qxF 'unknown key empty: [  ]' <<<"$cfg_out" && grep -qxF 'key injection rejected: [  ]' <<<"$cfg_out"; then echo "PASS  cfg   config_get leest YAML (key: value) en TOML (key = "value"); onbekende sleutel en sleutel-injectie geven leeg"; rt=$((rt+1)); else bad "config_get"; echo "$cfg_out"; fi
-if grep -qxF 'schema port int: true' <<<"$cfg_out" && grep -qxF 'schema host url: true internal: false' <<<"$cfg_out" && grep -qxF 'schema email: true' <<<"$cfg_out" && grep -qxF 'schema invalid int: false' <<<"$cfg_out"; then echo "PASS  ts    schema_check_type valideert int/url/email en weigert ongeldige int en interne url"; rt=$((rt+1)); else bad "schema_check_type"; echo "$cfg_out"; fi
-if grep -qxF "shell safe: true quoted: '\$(rm -rf /)'" <<<"$cfg_out" && grep -qxF "quote with apostrophe: 'it'\\''s'" <<<"$cfg_out" && grep -qxF 'newline rejected: false [  ]' <<<"$cfg_out"; then echo "PASS  sh    shell_quote maakt \$(rm -rf /) en apostrof letterlijk; newline geweigerd"; rt=$((rt+1)); else bad "shell_quote"; echo "$cfg_out"; fi
-cat > "$T/gb64_extra.jnx" <<'EOF'
-module gb64_extra
-fn u(s: str) { print("[", s, "]") }
-fn main() {
-    print(regex_match("(a|b)*abb", "aaabb"), regex_match("(a|b)*abb", "aaaba"), regex_match("a?b", "b"), regex_match("^abc$", "xabc"), regex_match("abc$", "xabc"), regex_match("[^a-z]", "abc1"), regex_match("[^a-z]", "abc"), regex_match("a.c", "abc"), regex_match("(a", "a"), regex_match("a**", "a"), regex_match("[z-a]", "b"), regex_match("\\.", "."), regex_match("\\.", "x"), regex_match("(a+)+b", "aaaa"))
-    print(http_url_safe("http://[::ffff:127.0.0.1]/"), http_url_safe("http://[2001:db8::1]/"), http_url_safe("http://[fd00::1]/"), http_url_safe("http://0177.0.0.1/"), http_url_safe("http://127.1/"), http_url_safe("http://0/"), http_url_safe("HTTPS://Example.COM/"), http_url_safe("http://[::ffff:8.8.8.8]/"), http_url_safe("http://8.8.8.8/"), http_url_safe("http://[fe80::1]/"), http_url_safe("http://metadata.google.internal/"), http_url_safe("http://100.64.0.1/"))
-    u(css_escape("java\\73 cript:alert(1)"))
-    u(css_rule("p", "color", "java/*x*/script:alert(1)"))
-    u(css_rule("p", "color", "red\r\nbackground: url(x)"))
-    u(css_rule("p", "Width", "1px"))
-    u(config_get("a = \"x y\"\nb: 'q'\n", "a"))
-    u(config_get("ab: 1\nb: 2\n", "b"))
-    u(config_get("[sectie]\nk = 3\n", "k"))
-    u(shell_quote(""))
-    print(schema_check_type("a@b", "email"), schema_check_type("a@b.c", "email"), schema_check_type(".5", "float"), schema_check_type("TRUE", "bool"), schema_check_type("-0", "int"), schema_check_type("x", "onbekend"))
-    u(html_tag("a", "\" onclick=\"x"))
-    print(html_escape("\"'"))
-}
-
-EOF
-xout=$("$JINX" run "$T/gb64_extra.jnx" 2>/dev/null | tr -d '\r')
-xwant=$(printf '%s\n' 'true false true false true true false true false false false true false false' 'false true false false false false true true true false false false' '[  ]' '[  ]' '[  ]' '[  ]' '[ x y ]' '[ 2 ]' '[ 3 ]' "[ '' ]" 'false true true false true false' '[ <a>&quot; onclick=&quot;x</a> ]' '&quot;&#39;')
-if [ "$xout" = "$xwant" ]; then echo "PASS  gb64  randgevallen: regex (groepen, alternatie, ?, ^, $, [^..], ongeldig patroon), SSRF-varianten (IPv4-mapped IPv6, octaal, verkort, CGNAT, metadata), CSS-escapes/commentaar/CRLF, config-quotes/prefix/secties, schema, html_escape met aanhalingstekens"; rt=$((rt+1)); else bad "gb64 randgevallen"; diff <(echo "$xwant") <(echo "$xout"); fi
-# ReDoS: klassieke aanval moet binnen milliseconden klaar zijn (lineaire Pike-VM)
-cat > "$T/gb64_redos.jnx" <<'EOF2'
-module gb64_redos
-fn main() {
-    let kwaad: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa!"
-    print(regex_match("(a+)+$", kwaad), regex_match("^(a|a)*$", kwaad), regex_match("(a|aa)+$", kwaad), regex_match("(a+)+$", "aaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
-}
-EOF2
-t0=$(date +%s%N)
-rout=$("$JINX" run "$T/gb64_redos.jnx" 2>/dev/null | tr -d '\r')
-t1=$(date +%s%N)
-ms=$(( (t1 - t0) / 1000000 ))
-if [ "$rout" = "false false false true" ] && [ "$ms" -lt 5000 ]; then echo "PASS  regex ReDoS (a+)+$ / ^(a|a)*$ / (a|aa)+$ tegen 28x a + ! in ${ms} ms inclusief compilatie (lineaire tijd, geen catastrophic backtracking)"; rt=$((rt+1)); else bad "ReDoS-test: '$rout' ${ms} ms"; fi
-python3 -c 'import sys; a = "a" * 200000; sys.stdout.write("module big\nfn main() {\n    print(regex_match(\"(a+)+$\", \"" + a + "!\"))\n}\n")' > "$T/gb64_big.jnx"
-t0=$(date +%s%N)
-bout=$("$JINX" run "$T/gb64_big.jnx" 2>/dev/null | tr -d '\r')
-t1=$(date +%s%N)
-ms=$(( (t1 - t0) / 1000000 ))
-if [ "$bout" = "false" ] && [ "$ms" -lt 10000 ]; then echo "PASS  regex ReDoS met 200.000 tekens in ${ms} ms inclusief compilatie"; rt=$((rt+1)); else bad "ReDoS groot: '$bout' ${ms} ms"; fi
-for spec in 'css_rule("a", "b")|verwacht 3 argument' 'html_tag(1, "a")|moet str zijn' 'regex_match("a")|verwacht 2 argument' 'schema_check_type("1", 2)|moet str zijn'; do
-  src=${spec%%|*}; want=${spec#*|}
-  printf 'module neg\nfn main() {\n    print(%s)\n}\n' "$src" > "$T/neggb64.jnx"
-  if ! "$JINX" check "$T/neggb64.jnx" >/dev/null 2>"$T/negerr" && grep -qF "$want" "$T/negerr"; then echo "PASS  fail  $src geweigerd ($want)"; rt=$((rt+1)); else bad "negatieve typecheck $src"; cat "$T/negerr"; fi
-done
-g64_ok=1
-for f in examples/09_style_css_html.jnx examples/10_http_curl_client.jnx examples/11_config_regex_shell.jnx "$T/gb64_extra.jnx" "$T/gb64_redos.jnx"; do
-  "$JINX" run "$f" --emit-c "$T/g64.c" --force >/dev/null 2>&1 || { g64_ok=0; bad "emit-c $f"; continue; }
-  cbuild "$T/g64" "$T/g64.c" -std=c11 -O2 -Wall -Wextra -Werror 2>"$T/ccerr" || { g64_ok=0; bad "strict C11 $f"; cat "$T/ccerr"; }
-  if [ $MSVC -eq 0 ] && cbuild "$T/g64s" "$T/g64.c" -std=c11 -O1 -g $SAN_LEAK -fno-sanitize-recover=all 2>/dev/null; then
-    "$T/g64s$EXE" >/dev/null 2>"$T/g64err" && ! grep -q 'ERROR\|runtime error' "$T/g64err" || { g64_ok=0; bad "sanitizer $f"; head -3 "$T/g64err"; }
-  fi
-done
-if [ $g64_ok -eq 1 ]; then echo "PASS  c11   GB-64 CSS/HTML/HTTP/config/regex/shell-bestanden: -Wall -Wextra -Werror en ASan/LSan/UBSan schoon"; rt=$((rt+1)); fi
 
 # --- GB-67: N8 signed integer overflow (UBSan) en benchmarkserver pad-traversal + SHA-256 vóór ctypes.CDLL ---
 cat > "$T/n8.jnx" <<'EOF'

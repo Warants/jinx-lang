@@ -94,24 +94,24 @@ fn main() {
 - Regions: `region name(1.MB) { ... }`. Allocations and `name.format(...)` belong to that region and are freed when the block ends.
 - Errors are values: `result<T, E>`, `ok(...)`, `err(...)`, `?`. A discarded result is a compile error.
 - `extern "C"` calls must be inside `unsafe { ... }`, and extern is disabled unless you opt in.
+- `include "path.jnx"` (top level only) splices another file's `dim`/`fn`/`struct` items into this module. It is recursive, include-once and cycle-safe; the path is relative to the including file.
 - Tensor matmul is `@`. Device placement is `@cpu` / `@gpu`, and copies must be explicit (`x.to(@gpu)`).
 
 ## Common pitfalls
 
 These were checked against the current compiler:
 
-1. **No string `+`.** `jinx check` accepts `"a" + "b"`, but the C compiler then fails with `invalid operands to binary +`. Build text with `print(...)` or with `region.format`.
-2. **No string `==`.** Same pattern: check can succeed, then C compilation fails with `invalid operands to binary ==`.
+1. **String `+` concatenates.** `"a" + "b"` gives a new heap string. Only `str + str` is allowed; `str + int` is a `jinx check` error.
+2. **String `==` and `!=` compare byte for byte** (length-aware). Ordering comparisons on strings are not defined. `s.len` gives the byte length.
 3. **No `while`.** It is not a keyword. The error is `unknown variable 'while'`. Use `for i in a..b`.
-4. **No `&&`, `||` or `!`.** The lexer reports `unexpected character '&'` or `'|'`. Combine conditions with nested `if` statements.
+4. **`&&`, `||` and `!` work on `bool` operands.** A non-bool operand is a `jinx check` error.
 5. **`format` lives on a region.** Write `r.format("x={}", n)` inside `region r(1.MB) { ... }`. The syntax `region r { ... }` is rejected (`expected '(', found '{'`).
-6. **A `format` result cannot leave its region.** Returning it is a compile error (`region memory from 'r' cannot escape`). Using the binding after the region block fails with `unknown variable`. Print or consume the string inside the region. Builtins such as `html_escape` and `json_escape` return heap strings and may be used outside a region.
+6. **A `format` result cannot leave its region.** Returning it is a compile error (`region memory from 'r' cannot escape`). Using the binding after the region block fails with `unknown variable`. Print or consume the string inside the region. A string created with `+` is a heap string and may be used outside a region.
 7. **Extra `format` arguments are dropped.** `r.format("x={}", 1, 2)` prints `x=1` and does not report the extra argument. Too few arguments is a runtime error: `more '{}' placeholders than arguments`.
-8. **`html_tag` escapes the content and cannot set attributes.** Only tags from the allowlist are accepted. `script`, `iframe` and a tag written with attributes are rejected and produce an empty string.
-9. **`css_rule` cannot build `@media` blocks.** `@` is not allowed in the selector, property or value.
-10. **The WASM backend rejects `print`**, tensors, regions, `unsafe` and `extern "C"`. It only supports scalar functions.
-11. **`extern "C"` is off by default.** `examples/05_streaming_pipeline.jnx` needs `jinx run --allow-extern examples/05_streaming_pipeline.jnx`.
-12. **Comments are `//` only.**
+8. **No SQL, JSON, HTML/CSS, PHP/web, HTTP, shell, regex or configuration builtins.** Functions such as `sql_create`, `json_escape`, `html_escape`, `html_tag`, `css_rule`, `http_response`, `http_url_safe`, `config_get`, `regex_match`, `shell_quote` and `schema_check_type` were removed; calling them is an `unknown function` error.
+9. **The WASM backend rejects `print`**, tensors, regions, `unsafe` and `extern "C"`. It only supports scalar functions.
+10. **`extern "C"` is off by default.** `examples/05_streaming_pipeline.jnx` needs `jinx run --allow-extern examples/05_streaming_pipeline.jnx`.
+11. **Comments are `//` only.**
 
 ## Examples
 
@@ -122,15 +122,9 @@ These were checked against the current compiler:
 | `examples/03_attention.jnx` | attention and a KV cache in a region | `jinx run` |
 | `examples/04_custom_kernel.jnx` | `kernel fn` RMSNorm | `jinx check` (no `main`, so `jinx run` does not link) |
 | `examples/05_streaming_pipeline.jnx` | regions, `format`, `extern "C"` | `jinx run --allow-extern` |
-| `examples/06_web_php.jnx` | `html_escape`, `http_response` | `jinx run` |
-| `examples/07_data_sql.jnx` | in-memory parameterized tables | `jinx run` |
-| `examples/08_json_js.jnx` | `json_escape` | `jinx run` |
-| `examples/09_style_css_html.jnx` | `css_rule`, `css_escape`, `html_tag` | `jinx run` |
-| `examples/10_http_curl_client.jnx` | `http_url_safe`, `http_request_build` | `jinx run` |
-| `examples/11_config_regex_shell.jnx` | `config_get`, `regex_match`, schema checks, `shell_quote` | `jinx run` |
 
 ## Where to read more
 
-- [SPEC.md](SPEC.md) — language rules, regions, dimensions, the container format, and the web/data builtins.
+- [SPEC.md](SPEC.md) — language rules, regions, dimensions, the container format, and the comparison scope (C++, Rust, Blood, Python).
 - [examples/](examples/) — the reference programs above.
 - `tests/run_tests.sh` — the acceptance suite. Run it after changing the compiler.

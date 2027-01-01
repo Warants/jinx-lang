@@ -1040,10 +1040,7 @@ impl Checker {
                 let mut argv = Vec::new();
                 for a in args { argv.push((a.name.clone(), self.expr(&a.value), a.value.span)); }
                 let name = match &callee.kind { ExprKind::Ident(n) => n.clone(), _ => { let _ = self.expr(callee); String::new() } };
-                // GB-62: web/SQL/JSON-builtins die een str teruggeven kopiëren hun invoer naar een
-                // nieuwe heap-string; die is onafhankelijk van de region van de argumenten.
-                let copies_to_heap = matches!(name.as_str(), "html_escape" | "json_escape" | "sql_escape" | "http_response" | "sql_select_where" | "css_escape" | "css_rule" | "html_tag" | "http_request_build" | "config_get" | "shell_quote");
-                let origin = if copies_to_heap { None } else { argv.iter().find_map(|(_, v, _)| v.origin.clone()) };
+                let origin = argv.iter().find_map(|(_, v, _)| v.origin.clone());
                 let arg_exprs: Vec<Arg> = args.clone();
                 let ty = self.call(&name, &argv, e.span);
                 self.check_mut_param_escape(&name, &arg_exprs, &argv, e.span);
@@ -1082,30 +1079,6 @@ impl Checker {
             }
             "thread_stride" => Ty::Scalar(Sc::Other("range".into())),
             "block_reduce_sum" => a(0),
-            // GB-62: web (PHP), data (SQL) en JSON (JavaScript) builtins
-            n if web_builtin_sig(n).is_some() => {
-                let (params, ret) = web_builtin_sig(n).unwrap_or((&[], WebRet::Str));
-                if argv.len() != params.len() {
-                    self.err(span, format!("'{}()' verwacht {} argument(en), maar kreeg {}", n, params.len(), argv.len()));
-                }
-                for (i, want) in params.iter().enumerate() {
-                    let got = a(i);
-                    if matches!(got, Ty::Unknown) { continue; }
-                    let ok = match want {
-                        WebArg::Str => matches!(got, Ty::Scalar(Sc::Str)),
-                        WebArg::Int => matches!(got, Ty::Scalar(Sc::IntLit) | Ty::Scalar(Sc::Dim)) || matches!(&got, Ty::Scalar(Sc::Int(x)) if is_int_ty(x)),
-                    };
-                    if !ok {
-                        self.err(span, format!("argument {} van '{}()' moet {} zijn, maar is {}", i + 1, n, if *want == WebArg::Str { "str" } else { "een geheel getal" }, got.show()));
-                    }
-                }
-                match ret {
-                    WebRet::Str => Ty::Scalar(Sc::Str),
-                    WebRet::I64 => Ty::Scalar(Sc::Int("i64".into())),
-                    WebRet::Bool => Ty::Scalar(Sc::Bool),
-                    WebRet::F64 => Ty::Scalar(Sc::Float("f64".into())),
-                }
-            }
             _ => {
                 if let Some(sig) = self.fns.get(name).cloned() {
                     if sig.kind == FnKind::Extern && self.unsafe_depth == 0 {
@@ -1557,38 +1530,3 @@ fn subst_ty(t: &Ty, generics: &[String], args: &[Poly]) -> Ty {
         o => o.clone(),
     }
 }
-
-// GB-62: signaturen van de ingebouwde web-, data- en JSON-functies.
-#[derive(Clone, Copy, PartialEq)]
-pub enum WebArg { Str, Int }
-#[derive(Clone, Copy)]
-pub enum WebRet { Str, I64, Bool, F64 }
-
-pub fn web_builtin_sig(n: &str) -> Option<(&'static [WebArg], WebRet)> {
-    use WebArg::*;
-    Some(match n {
-        "html_escape" | "json_escape" | "sql_escape" => (&[Str][..], WebRet::Str),
-        "http_response" => (&[Int, Str, Str][..], WebRet::Str),
-        "sql_create" => (&[Str][..], WebRet::I64),
-        "sql_add_column" => (&[Int, Str][..], WebRet::I64),
-        "sql_insert_begin" => (&[Int][..], WebRet::I64),
-        "sql_insert_set" => (&[Int, Str, Str][..], WebRet::Bool),
-        "sql_count_where" => (&[Int, Str, Str][..], WebRet::I64),
-        "sql_select_where" => (&[Int, Str, Str][..], WebRet::Str),
-        "sql_sum_where" => (&[Int, Str, Str, Str][..], WebRet::F64),
-        // GB-64: CSS, HTML-markup, HTTP-client, config, regex, shell en schemavalidatie
-        "css_escape" => (&[Str][..], WebRet::Str),
-        "css_rule" => (&[Str, Str, Str][..], WebRet::Str),
-        "html_tag" => (&[Str, Str][..], WebRet::Str),
-        "http_url_safe" => (&[Str][..], WebRet::Bool),
-        "http_request_build" => (&[Str, Str, Str][..], WebRet::Str),
-        "config_get" => (&[Str, Str][..], WebRet::Str),
-        "regex_match" => (&[Str, Str][..], WebRet::Bool),
-        "shell_arg_safe" => (&[Str][..], WebRet::Bool),
-        "shell_quote" => (&[Str][..], WebRet::Str),
-        "schema_check_type" => (&[Str, Str][..], WebRet::Bool),
-        _ => return None,
-    })
-}
-
-pub const WEB_BUILTINS: [&str; 21] = ["html_escape", "json_escape", "sql_escape", "http_response", "sql_create", "sql_add_column", "sql_insert_begin", "sql_insert_set", "sql_count_where", "sql_select_where", "sql_sum_where", "css_escape", "css_rule", "html_tag", "http_url_safe", "http_request_build", "config_get", "regex_match", "shell_arg_safe", "shell_quote", "schema_check_type"];

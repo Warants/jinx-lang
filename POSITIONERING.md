@@ -4,7 +4,7 @@
 
 - **JNX als nieuwe Python en nieuwe AI-standaard.** JNX moet net zo toegankelijk en productief zijn als Python, maar met compile-time tensor-shapes, region/value memory management, hardware-abstractie over NVIDIA, AMD, Apple Silicon, Samsung (Android), Windows, macOS en Linux, en AI-native functionaliteit ingebouwd. `.jnx` is de beoogde standaard bestandsindeling en programmeertaal voor AI-ontwikkeling, ter vervanging van de gefragmenteerde Python + C++ + Rust-stack.
 - **Single-file `.jnx` + native GGUF.** Eén `.jnx`-bestand verenigt model, codering (`f16`/`bf16`/`fp8`), runtime-logica en hardware-abstractie, zonder losse modelbestanden ernaast. Het binaire containerformaat (JNXC v1.0) is formeel vastgelegd in `SPEC.md`.
-- **Vijf paradigma's in één taal.** JNX verenigt **Python** (productiviteit en leesbaarheid), **C++** (performance en systems-controle), **PHP** (web en veilige responses), **SQL** (geparametriseerde data- en query-verwerking) en **JavaScript** (JSON en frontend/web-interoperabiliteit) in één samenhangende taal. De PHP-, SQL- en JavaScript-lagen zijn nu als veilige builtins gebouwd en getest (zie sectie 9).
+- **Focus op de kerntaal, vergeleken met C++, Rust, Blood en Python.** JNX richt zich op AI- en systeemprogrammering. De eerder toegevoegde SQL-, JSON-, HTML/CSS-, PHP/web-, HTTP-, shell-, regex- en configuratiefuncties zijn uit de taal verwijderd.
 - **Mens-centraal ontwerp.** De eindgebruiker staat centraal in plaats van de machine: mensen zijn niet langer ondergeschikt aan de technologie, en `.jnx` moet intuïtief aanvoelen voor mensen uit elke achtergrond, zonder overbodige toolchain-frictie of cryptische syntax.
 
 ## 1. De ene concrete klus
@@ -153,43 +153,17 @@ De taal heeft `@gpu`, `.to(@gpu)` en deadlock-vrije `barrier()` al in de checker
 
 ---
 
-## 9. JNX als wereldwijde standaard: vijf paradigma's, mens centraal
+## 9. Vergelijking: C++, Rust, Blood en Python
 
-**Doel:** JNX wordt de wereldwijde standaard waarin de eindgebruiker centraal staat. Mensen hoeven niet langer ondergeschikt te zijn aan de technologie of aan vijf verschillende ecosystemen: één taal, één `.jnx`-bestand, veilige standaardinstellingen.
+JNX wordt alleen vergeleken met **C++**, **Rust**, **Blood** en **Python**. Vergelijkingen met PHP, SQL, JavaScript, CSS, HTML, HTTP/cURL, shell, regex en configuratieformaten zijn vervallen, samen met de bijbehorende builtins.
 
-| Paradigma | Wat JNX ervan overneemt | Status in JNX |
+| Taal | Waar JNX zich mee vergelijkt | Vergelijkingsmateriaal |
 |---|---|---|
-| **Python** | productiviteit, leesbaarheid, AI-native werken | aanwezig (syntax, tensors, `result`) |
-| **C++** | performance, systems-controle, C-ABI | aanwezig (C11-backend, `jinx build --shared`, regio's) |
-| **PHP** | web en HTML-templating | **gebouwd**: `html_escape` (automatische XSS-escaping) en `http_response` (veilige headers, CRLF-injectie geweigerd); `examples/06_web_php.jnx` |
-| **SQL** | declaratieve data en queries | **gebouwd**: in-memory tabellen met uitsluitend geparametriseerde filters, selectie en aggregatie; SQL-injectie per constructie onmogelijk; `examples/07_data_sql.jnx` |
-| **JavaScript** | JSON en frontend/web-interoperabiliteit | **gebouwd**: `json_escape` (geldig en `</script>`-veilig JSON), JSON-contract en ES-module `integrations/jinx_client.mjs` zonder `eval`/`innerHTML`; `examples/08_json_js.jnx`, `integrations/js_bridge.jnx` |
+| **Python** | productiviteit, leesbaarheid, AI-werk | `benchmarks/mlp_bench.py` (NumPy), zie `benchmarks/RESULTS.md` |
+| **C++** | native snelheid, systems-controle, C-ABI | `benchmarks/mlp_bench.cpp`, zie `benchmarks/RESULTS.md` |
+| **Rust** | geheugenveiligheid zonder garbage collector | `benchmarks/mlp_bench.rs`, zie `benchmarks/RESULTS.md` |
+| **Blood** | geheugenveiligheid zonder garbage collector en zonder lifetime-annotaties; compileert naar native code en WebAssembly | nog geen Blood-versie van de benchmark en geen gemeten Blood-cijfers in deze repo |
 
-**Veilig voor de eindgebruiker, standaard:** uitvoer wordt standaard ge-escaped, queries zijn altijd geparametriseerd, HTTP-responses krijgen altijd veilige headers, en er zijn geen externe afhankelijkheden (`Cargo.toml` blijft zonder externe crates).
+## 10. Kerntaal
 
-**Eerlijke beperkingen:** dit zijn ingebouwde, veilige bouwstenen, geen volledige PHP-, SQL- of JavaScript-interpreter. Er is nog geen HTTP-server, geen SQL-tekstparser, geen schijfopslag voor tabellen en geen WASM-runtime. Die uitbreidingen moeten eerst door de 3-laags zeefprocedure.
-
-## 10. Eén verenigd JNX-ecosysteem (GB-64)
-
-JNX brengt de paradigma's van meerdere talen samen in één `.jnx`-bestand, met veilige standaardinstellingen en zonder externe dependencies:
-
-| Paradigma | Wat JNX ervan overneemt | Status |
-|---|---|---|
-| Python | leesbare syntax, tensor-/AI-code | aanwezig |
-| C++ | native snelheid via C11-backend, regions zonder GC | aanwezig |
-| Rust | geheugenveiligheid via regions, geen borrow-checker-frictie | aanwezig |
-| PHP | veilige HTML-responses, `html_escape`, `http_response` | aanwezig |
-| SQL | geparametriseerde in-memory tabellen | aanwezig |
-| JavaScript | JSON (`json_escape`), JS-bridge | aanwezig |
-| CSS | `css_escape`, `css_rule` zonder CSS-injectie | aanwezig (GB-64) |
-| HTML | `html_tag` met tag-allowlist en XSS-escaping | aanwezig (GB-64) |
-| cURL/HTTP | `http_url_safe`, `http_request_build` (SSRF/CRLF-veilig) | bouwstenen (GB-64), geen eigen netwerk/TLS |
-| YAML/TOML | `config_get` | platte sleutel/waarde (GB-64) |
-| Regex | `regex_match` in lineaire tijd | aanwezig (GB-64) |
-| Shell | `shell_arg_safe`, `shell_quote` | aanwezig (GB-64) |
-| TypeScript | `schema_check_type` | aanwezig (GB-64) |
-| Go | pipelines van kleine, zelf-weigerende stappen | patroon (GB-64) |
-| Swift/Kotlin, WebAssembly | mobiele en browser-doelen | nog geen eigen backend |
-| GPU-compute (Metal/CUDA/Vulkan) | `runtime/gpu/` | Metal gemeten op M2 Max; CUDA nog niet gebouwd op Windows; Vulkan open |
-
-Eerlijke beperking: de nieuwe lagen zijn veilige kernbouwstenen in de JNX-runtime, geen volledige externe runtimes (geen browser-CSS-engine, geen HTTP-stack met TLS, geen volledige YAML/TOML-parser).
+JNX houdt de kerntaal: types, functies, structs, regions, `result`/fouten, tensors en `@` matmul, `@cpu`/`@gpu` met de Metal-backend, kernels, `extern "C"`/`unsafe`, `include`, string-basisbewerkingen (`print`, `region.format`, `+`, `==`, `.len`), sandbox/limieten, build-targets (shared/wasm/riscv64) en pack/sign/verify.

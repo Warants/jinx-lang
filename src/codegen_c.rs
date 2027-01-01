@@ -433,7 +433,7 @@ impl CGen {
     fn roots_of(&self, base: &str, ty: &Ty, out: &mut Vec<String>) {
         match ty {
             Ty::Tensor { .. } | Ty::Array { .. } => out.push(format!("{}.data", base)),
-            // GB-62: heap-strings van de web/SQL/JSON-builtins blijven leven zolang een str-binding ze vasthoudt
+            // heap strings (from string concatenation) stay alive as long as a str binding holds them
             Ty::Scalar(Sc::Str) => out.push(format!("(void *)(uintptr_t){}.ptr", base)),
             Ty::Struct { name, .. } => {
                 if let Some((_, fields)) = self.structs.iter().find(|(n, _)| n == name) {
@@ -798,18 +798,6 @@ impl CGen {
                         format!("jx_softmax({}, (int64_t)({}))", a[0], ax)
                     }
                     "sqrt" => format!("sqrt({})", a[0]),
-                    "html_escape" | "json_escape" | "sql_escape" => format!("jx_{}({})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "http_response" => format!("jx_http_response((int64_t)({}), {}, {})", a.first().cloned().unwrap_or_else(|| "0".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(2).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "sql_create" => format!("jx_sql_create({})", a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "sql_add_column" => format!("jx_sql_add_column((int64_t)({}), {})", a.first().cloned().unwrap_or_else(|| "-1".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "sql_insert_begin" => format!("jx_sql_insert_begin((int64_t)({}))", a.first().cloned().unwrap_or_else(|| "-1".into())),
-                    "sql_insert_set" | "sql_count_where" | "sql_select_where" => format!("jx_{}((int64_t)({}), {}, {})", name, a.first().cloned().unwrap_or_else(|| "-1".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(2).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "css_escape" | "shell_quote" => format!("jx_{}({})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "html_tag" | "config_get" => format!("jx_{}({}, {})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "css_rule" | "http_request_build" => format!("jx_{}({}, {}, {})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(2).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "http_url_safe" | "shell_arg_safe" => format!("jx_{}({})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "regex_match" | "schema_check_type" => format!("jx_{}({}, {})", name, a.first().cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
-                    "sql_sum_where" => format!("jx_sql_sum_where((int64_t)({}), {}, {}, {})", a.first().cloned().unwrap_or_else(|| "-1".into()), a.get(1).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(2).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into()), a.get(3).cloned().unwrap_or_else(|| "jx_str_lit(\"\")".into())),
                     other => { self.errors.push(format!("builtin '{}' is not supported by the v0.1 C backend", other)); "0".into() }
                 }
             }
