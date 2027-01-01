@@ -1,4 +1,4 @@
-// Jinx Unified IR (JIR): typed lowering of the checked AST.
+// JNX Unified IR (JIR): typed lowering of the checked AST.
 //  - .to(@dev)            -> explicit DeviceTransfer
 //  - region blocks        -> RegionEnter / RegionExit
 //  - @fused fn bodies     -> FusedKernel blocks (elementwise chains fused into one kernel)
@@ -460,7 +460,7 @@ impl<'a> Lower<'a> {
                 let vals = self.seq(args.iter().map(|a| &a.value));
                 let argv: Vec<(Option<String>, IrExpr)> = args.iter().map(|a| a.name.clone()).zip(vals).collect();
                 let ty = self.call_ty(&name, &argv);
-                let is_builtin = ["silu", "softmax", "causal_mask", "relu", "gelu", "exp", "tanh", "sqrt", "rsqrt", "barrier", "dot", "print", "ok", "err", "block_id", "thread_id", "grid_id", "thread_stride", "block_reduce_sum"].contains(&name.as_str()) || crate::check::WEB_BUILTINS.contains(&name.as_str());
+                let is_builtin = ["silu", "softmax", "causal_mask", "relu", "gelu", "exp", "tanh", "sqrt", "rsqrt", "barrier", "dot", "print", "ok", "err", "block_id", "thread_id", "grid_id", "thread_stride", "block_reduce_sum"].contains(&name.as_str());
                 if is_builtin || argv.iter().any(|(n, _)| n.is_some()) {
                     mk(IrExprKind::Builtin { name, args: argv }, ty)
                 } else {
@@ -519,12 +519,6 @@ impl<'a> Lower<'a> {
             "err" => Ty::Result { ok: Box::new(Ty::Unknown), err: Box::new(a(0)) },
             "block_id" | "thread_id" | "grid_id" => Ty::Scalar(crate::check::Sc::Other("id3".into())),
             "thread_stride" => Ty::Scalar(crate::check::Sc::Other("range".into())),
-            n if crate::check::web_builtin_sig(n).is_some() => match crate::check::web_builtin_sig(n).map(|x| x.1) {
-                Some(crate::check::WebRet::I64) => Ty::Scalar(crate::check::Sc::Int("i64".into())),
-                Some(crate::check::WebRet::Bool) => Ty::Scalar(crate::check::Sc::Bool),
-                Some(crate::check::WebRet::F64) => Ty::Scalar(crate::check::Sc::Float("f64".into())),
-                _ => Ty::Scalar(crate::check::Sc::Str),
-            },
             _ => self.sigs.get(name).and_then(|s| s.ret.clone()).unwrap_or(Ty::Void),
         }
     }

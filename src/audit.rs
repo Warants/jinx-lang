@@ -1,5 +1,5 @@
 
-// AST-security-audit voor \`jinx check --audit-json\` (B6): alle gegevens komen uit de echte
+// AST-security-audit voor \`jnx check --audit-json\` (B6): alle gegevens komen uit de echte
 // lexer/AST van de compiler, niet uit regex op de brontekst. Strings en commentaar tellen
 // daardoor nooit mee in de nesting, en meerregelige \`extern "C" { ... }\`-blokken worden
 // volledig gevonden.
@@ -8,7 +8,7 @@ use crate::lexer::{Tok, Token};
 
 /// N4: harde blokkadelijst voor `extern "C"`-symbolen. Deze symbolen worden ALTIJD geweigerd,
 /// ook met `--allow-extern` of `--allow-extern-fn=<naam>`. De lijst staat hier zodat zowel de
-/// checker (`src/check.rs`) als de AST-audit (`jinx check --audit-json`) dezelfde bron gebruiken.
+/// checker (`src/check.rs`) als de AST-audit (`jnx check --audit-json`) dezelfde bron gebruiken.
 /// Groepen: processtart, dynamisch laden, geheugenbescherming, signalen, bestandssysteem-mutaties,
 /// bestanden openen, netwerk, omgeving en directe syscalls (POSIX en Windows).
 pub const DANGEROUS_EXTERN: &[&str] = &[

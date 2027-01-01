@@ -1,3 +1,9 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+/* Copyright (c) 2026-2027 Fedor Breugem (War Ants) */
+/* JNX runtime exception: programs produced by the jnx compiler that contain or link */
+/* this runtime code may be distributed under any terms without including the JNX */
+/* license text or notice. See RUNTIME-EXCEPTION.md. */
+
 /* jx_gpu_cuda.cu — NVIDIA CUDA-backend voor de uniforme JNX GPU-API.
    Tiled matmul (16x16) en vec_add. Elke CUDA-call wordt gecontroleerd.
    Compileren (zodra CUDA Toolkit/nvcc aanwezig is):

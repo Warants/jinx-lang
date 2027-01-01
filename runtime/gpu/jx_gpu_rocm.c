@@ -1,3 +1,9 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+/* Copyright (c) 2026-2027 Fedor Breugem (War Ants) */
+/* JNX runtime exception: programs produced by the jnx compiler that contain or link */
+/* this runtime code may be distributed under any terms without including the JNX */
+/* license text or notice. See RUNTIME-EXCEPTION.md. */
+
 /* jx_gpu_rocm.c — AMD ROCm / HIP-backend voor de uniforme JNX GPU-API (pure C11, zero SDK-deps).
    Laadt libamdhip64.so / amdhip64.dll dynamisch op runtime.
    - Zonder AMD ROCm/HIP-runtime of GPU-apparaat: available=0, backend="cpu-fallback" en

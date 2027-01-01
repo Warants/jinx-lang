@@ -1,4 +1,4 @@
-// Uitvoeringslimieten voor jinx run: timeout, eigen procesgroep, rlimits (Unix) en Job Object (Windows).
+// Uitvoeringslimieten voor jnx run: timeout, eigen procesgroep, rlimits (Unix) en Job Object (Windows).
 // Zero-dep: alleen std + directe libc/Win32-FFI.
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
@@ -241,7 +241,7 @@ mod sys {
     pub struct Job { h: Handle }
     impl Drop for Job { fn drop(&mut self) { unsafe { CloseHandle(self.h); } } }
 
-    /// Job Object met geheugenlimiet en KILL_ON_JOB_CLOSE (hele procesboom stopt als jinx stopt).
+    /// Job Object met geheugenlimiet en KILL_ON_JOB_CLOSE (hele procesboom stopt als jnx stopt).
     pub fn attach_job(child: &Child, lim: &Limits) -> Result<Job, String> {
         use std::os::windows::io::AsRawHandle;
         unsafe {
@@ -282,14 +282,23 @@ mod sys {
 /// Start het programma met limieten en wacht met try_wait() tegen Instant.
 pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
     let mut cmd = Command::new(bin);
+    // Geef de runtime de geheugenlimiet door (JX_MAX_MEM_MB in MiB) zodat regio-allocaties bij
+    // entering afgedwongen worden. Nodig omdat RLIMIT_AS op macOS niet werkt en de
+    // phys_footprint-watchdog virtuele, ungeraakte regio's niet ziet.
+    if lim.max_mem_mb > 0 && !lim.debug {
+        cmd.env("JX_MAX_MEM_MB", lim.max_mem_mb.to_string());
+    } else {
+        // Do not inherit a stray JX_MAX_MEM_MB from the caller's environment.
+        cmd.env_remove("JX_MAX_MEM_MB");
+    }
     sys::prepare(&mut cmd, lim);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return RunOutcome::Failed(format!("jinx: cannot execute program: {}", e)),
+        Err(e) => return RunOutcome::Failed(format!("jnx: cannot execute program: {}", e)),
     };
     let job = match sys::attach_job(&child, lim) {
         Ok(j) => j,
-        Err(e) => { sys::kill_tree(&mut child); let _ = child.wait(); return RunOutcome::Failed(format!("jinx: kan uitvoeringslimieten niet instellen: {}", e)); }
+        Err(e) => { sys::kill_tree(&mut child); let _ = child.wait(); return RunOutcome::Failed(format!("jnx: kan uitvoeringslimieten niet instellen: {}", e)); }
     };
     let start = Instant::now();
     let deadline = if lim.timeout_s > 0 { Some(Duration::from_secs(lim.timeout_s)) } else { None };
@@ -304,7 +313,7 @@ pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
                     let _ = child.wait();
                     drop(job);
                     return RunOutcome::Failed(format!(
-                        "jinx run: geheugenlimiet van {} MiB overschreden (macOS phys_footprint {} bytes; RLIMIT_AS wordt op macOS niet afgedwongen)",
+                        "jnx run: geheugenlimiet van {} MiB overschreden (macOS phys_footprint {} bytes; RLIMIT_AS wordt op macOS niet afgedwongen)",
                         lim.max_mem_mb, bytes
                     ));
                 }
@@ -313,7 +322,7 @@ pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
         match child.try_wait() {
             Ok(Some(st)) => { drop(job); return RunOutcome::Exited(st); }
             Ok(None) => {}
-            Err(e) => { drop(job); return RunOutcome::Failed(format!("jinx: wachten op programma mislukt: {}", e)); }
+            Err(e) => { drop(job); return RunOutcome::Failed(format!("jnx: wachten op programma mislukt: {}", e)); }
         }
         if let Some(d) = deadline {
             if start.elapsed() >= d {

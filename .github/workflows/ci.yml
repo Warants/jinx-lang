@@ -23,6 +23,8 @@ jobs:
         run: cargo build --release
         env:
           RUSTFLAGS: -D warnings
+      - name: Unit tests (cargo test)
+        run: cargo test
       - name: Test suite
         shell: bash
         timeout-minutes: 20

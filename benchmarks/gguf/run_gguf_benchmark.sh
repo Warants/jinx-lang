@@ -4,7 +4,7 @@
 #   1. losse GGUF      : GGUF v3-bestand openen, header/metadata parsen, gewichten lezen, MLP draaien
 #   1b. JNX-container  : single-file .jnx-container openen, SHA-256 + secties valideren, MLP draaien
 #   2. embedded        : gewichten + runtime-logica in één binary, nul externe bestanden
-#   2b. jinx run       : embedded_mlp.jnx (één .jnx-bronbestand, inclusief compilatie door jinx run)
+#   2b. jnx run       : embedded_mlp.jnx (één .jnx-bronbestand, inclusief compilatie door jnx run)
 set -u
 cd "$(dirname "$0")"
 mkdir -p build
@@ -25,7 +25,7 @@ cases = [
  ("2. Embedded single-file binary (gcc -O3)", ["./build/mlp_embedded", "embedded"]),
  ("1. Losse GGUF-aanpak (clang -O3)", ["./build/mlp_gguf_clang", "loose", "build/mlp_test.gguf"]),
  ("2. Embedded single-file binary (clang -O3)", ["./build/mlp_embedded_clang", "embedded"]),
- ("2b. embedded_mlp.jnx via jinx run (incl. C-compilatie)", ["../../target/release/jinx", "run", "embedded_mlp.jnx"]),
+ ("2b. embedded_mlp.jnx via jnx run (incl. C-compilatie)", ["../../target/release/jnx", "run", "embedded_mlp.jnx"]),
 ]
 def once(cmd):
     t = time.perf_counter()
@@ -94,6 +94,6 @@ with open("GGUF_RESULTS.md", "w") as f:
     f.write("\nBestandsgroottes (bytes):\n\n| Bestand | Bytes |\n|---|---:|\n")
     for p, sz in sizes.items():
         f.write("| " + BT + p + BT + " | %d |\n" % sz)
-    f.write("\nEerlijke kanttekening: de test-MLP is klein (~197 KB gewichten); het verschil is vooral laad-/parse-overhead plus processtart en kan deels binnen de meetruis vallen. " + BT + "jinx run" + BT + " bevat ook de C-compilatie en is daarom niet direct vergelijkbaar.\n")
+    f.write("\nEerlijke kanttekening: de test-MLP is klein (~197 KB gewichten); het verschil is vooral laad-/parse-overhead plus processtart en kan deels binnen de meetruis vallen. " + BT + "jnx run" + BT + " bevat ook de C-compilatie en is daarom niet direct vergelijkbaar.\n")
 print("checksums_alle_gelijk:", int(all_ok))
 PY
