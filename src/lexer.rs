@@ -1,4 +1,4 @@
-// Jinx lexer: tokens with 1-based line/column spans.
+// JNX lexer: tokens with 1-based line/column spans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span { pub line: usize, pub col: usize }
 

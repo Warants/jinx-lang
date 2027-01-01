@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "jinx"
+name = "jnx"
 version = "0.1.0"

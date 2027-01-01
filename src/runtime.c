@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* Copyright (c) 2026-2027 Fedor Breugem (War Ants) */
-/* JNX runtime exception: programs produced by the jinx compiler that contain or link */
+/* JNX runtime exception: programs produced by the jnx compiler that contain or link */
 /* this runtime code may be distributed under any terms without including the JNX */
 /* license text or notice. See RUNTIME-EXCEPTION.md. */
 
@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
+
+#if defined(_MSC_VER)
+#define JX_RESTRICT __restrict
+#else
+#define JX_RESTRICT restrict
+#endif
 #include <string.h>
 #include <math.h>
 #include <stddef.h>
@@ -37,7 +43,7 @@ static inline void jx_binary_stdout(void) { }
 #endif
 
 
-/* Jinx v0.1 C11 runtime. Strictly standard C11 (no GCC/Clang extensions) so it builds with
+/* JNX v0.1 C11 runtime. Strictly standard C11 (no GCC/Clang extensions) so it builds with
    GCC, Clang and MSVC. All functions are 'static inline': unused ones never warn. */
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunused-function" /* clang warns about unused static inline functions (GCC does not) */
@@ -241,7 +247,7 @@ static inline void jx_fail_code(int32_t code, const char *msg) {
 #else
     (void)code;
 #endif
-    fprintf(stderr, "jinx runtime: %s\n", msg ? msg : "runtime error");
+    fprintf(stderr, "jnx runtime: %s\n", msg ? msg : "runtime error");
     abort();
 }
 
@@ -270,7 +276,7 @@ static inline void *jx_xmalloc(size_t bytes) {
 }
 
 /* ---- fix 4: heap-tensor tracking ------------------------------------------------------
-   Every heap tensor buffer is registered in a global list. Each Jinx function pushes a mark
+   Every heap tensor buffer is registered in a global list. Each JNX function pushes a mark
    on entry. A sweep frees every tracked buffer allocated at or after the current function's
    mark that is not reachable from a live root (live local/parameter tensors, tensors inside
    live structs, and the return value). Buffers allocated by the caller (before the mark) are
@@ -454,7 +460,7 @@ static inline void jx_tensor_setn_i64(jx_tensor t, const int64_t *idx, int32_t n
 /* ---- N8: signed integer arithmetic without undefined behaviour ----
    Two's-complement wrapping via unsigned arithmetic (well-defined in C11). Converting an
    out-of-range unsigned value back to the signed type yields the two's-complement result on every
-   platform Jinx targets (required by C23). Division/modulo keep the checked helpers below. */
+   platform JNX targets (required by C23). Division/modulo keep the checked helpers below. */
 static inline int64_t jx_add_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
 static inline int64_t jx_sub_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
 static inline int64_t jx_mul_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
@@ -666,6 +672,28 @@ static inline jx_tensor jx_ewise(jx_tensor a, jx_tensor b, int op) {
         jx_try_gpu_vec_add_f32((const float *)a.data, (const float *)b.data, (float *)r.data, a.len)) {
         return r;
     }
+    if (a.dtype == JX_F64 && op >= 0 && op <= 3) {
+        const double * JX_RESTRICT pa = (const double *)a.data;
+        const double * JX_RESTRICT pb = (const double *)b.data;
+        double * JX_RESTRICT pr = (double *)r.data;
+        size_t n = a.len;
+        if (op == 0) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] + pb[i]; return r; }
+        if (op == 1) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] - pb[i]; return r; }
+        if (op == 2) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] * pb[i]; return r; }
+        for (size_t i = 0; i < n; i++) pr[i] = pa[i] / pb[i];
+        return r;
+    }
+    if (a.dtype == JX_F32 && op >= 0 && op <= 3) {
+        const float * JX_RESTRICT pa = (const float *)a.data;
+        const float * JX_RESTRICT pb = (const float *)b.data;
+        float * JX_RESTRICT pr = (float *)r.data;
+        size_t n = a.len;
+        if (op == 0) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] + pb[i]; return r; }
+        if (op == 1) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] - pb[i]; return r; }
+        if (op == 2) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] * pb[i]; return r; }
+        for (size_t i = 0; i < n; i++) pr[i] = pa[i] / pb[i];
+        return r;
+    }
     for (size_t i = 0; i < a.len; i++)
         jx_elem_op(&r, i, a.dtype, jx_get_f(&a, i), jx_get_f(&b, i), jx_get_i(&a, i), jx_get_i(&b, i), jx_get_u(&a, i), jx_get_u(&b, i), op);
     return r;
@@ -675,6 +703,27 @@ static inline jx_tensor jx_scalar_r(jx_tensor a, double sf, int64_t si, int op) 
     jx_tensor r = jx_tensor_new(a.len, jx_result_dtype(a.dtype, op), a.dev);
     r.rank = a.rank;
     for (int32_t d = 0; d < JX_MAX_RANK; d++) r.shape[d] = a.shape[d];
+    if (a.dtype == JX_F64 && op >= 0 && op <= 3) {
+        const double * JX_RESTRICT pa = (const double *)a.data;
+        double * JX_RESTRICT pr = (double *)r.data;
+        size_t n = a.len;
+        if (op == 0) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] + sf; return r; }
+        if (op == 1) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] - sf; return r; }
+        if (op == 2) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] * sf; return r; }
+        for (size_t i = 0; i < n; i++) pr[i] = pa[i] / sf;
+        return r;
+    }
+    if (a.dtype == JX_F32 && op >= 0 && op <= 3) {
+        const float * JX_RESTRICT pa = (const float *)a.data;
+        float * JX_RESTRICT pr = (float *)r.data;
+        float sff = (float)sf;
+        size_t n = a.len;
+        if (op == 0) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] + sff; return r; }
+        if (op == 1) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] - sff; return r; }
+        if (op == 2) { for (size_t i = 0; i < n; i++) pr[i] = pa[i] * sff; return r; }
+        for (size_t i = 0; i < n; i++) pr[i] = pa[i] / sff;
+        return r;
+    }
     for (size_t i = 0; i < a.len; i++)
         jx_elem_op(&r, i, a.dtype, jx_get_f(&a, i), sf, jx_get_i(&a, i), si, jx_get_u(&a, i), (uint64_t)si, op);
     return r;
@@ -868,11 +917,6 @@ static inline jx_tensor jx_like(jx_tensor a) {
     return jx_new_shaped(sh, r, a.dtype, a.dev);
 }
 
-#if defined(_MSC_VER)
-#define JX_RESTRICT __restrict
-#else
-#define JX_RESTRICT restrict
-#endif
 
 /* Cache-vriendelijke matmul voor f64/f32: i-k-j-volgorde met 64x64-tiling en restrict-pointers.
    Per uitvoertegel wordt in double geaccumuleerd; k loopt strikt oplopend (zelfde optelvolgorde
@@ -887,6 +931,59 @@ static inline void jx_matmul_tiled(const jx_tensor *a, const jx_tensor *b, jx_te
     const double * JX_RESTRICT bd = (const double *)b->data;
     const float * JX_RESTRICT af = (const float *)a->data;
     const float * JX_RESTRICT bf = (const float *)b->data;
+    if (a64 && b64 && o->dtype == JX_F64 && rb != 1) {
+        double * JX_RESTRICT od = (double *)o->data;
+        for (int64_t ii = 0; ii < m; ii += T) {
+            int64_t iend = ii + T < m ? ii + T : m;
+            int64_t in = iend - ii;
+            for (int64_t jj = 0; jj < n; jj += T) {
+                int64_t jend = jj + T < n ? jj + T : n;
+                int64_t jn = jend - jj;
+                for (int64_t i = 0; i < in; i++)
+                    for (int64_t j = 0; j < jn; j++) acc[i][j] = 0.0;
+                for (int64_t kk = 0; kk < k; kk += T) {
+                    int64_t kend = kk + T < k ? kk + T : k;
+                    int64_t i = 0;
+                    for (; i + 3 < in; i += 4) {
+                        double * JX_RESTRICT c0 = acc[i];
+                        double * JX_RESTRICT c1 = acc[i + 1];
+                        double * JX_RESTRICT c2 = acc[i + 2];
+                        double * JX_RESTRICT c3 = acc[i + 3];
+                        const double * JX_RESTRICT a0 = ad + offa + (size_t)((ii + i) * k);
+                        const double * JX_RESTRICT a1 = ad + offa + (size_t)((ii + i + 1) * k);
+                        const double * JX_RESTRICT a2 = ad + offa + (size_t)((ii + i + 2) * k);
+                        const double * JX_RESTRICT a3 = ad + offa + (size_t)((ii + i + 3) * k);
+                        for (int64_t p = kk; p < kend; p++) {
+                            double v0 = a0[p], v1 = a1[p], v2 = a2[p], v3 = a3[p];
+                            const double * JX_RESTRICT brow = bd + offb + (size_t)(p * n + jj);
+                            for (int64_t j = 0; j < jn; j++) {
+                                double bv = brow[j];
+                                c0[j] += v0 * bv;
+                                c1[j] += v1 * bv;
+                                c2[j] += v2 * bv;
+                                c3[j] += v3 * bv;
+                            }
+                        }
+                    }
+                    for (; i < in; i++) {
+                        double * JX_RESTRICT c0 = acc[i];
+                        const double * JX_RESTRICT a0 = ad + offa + (size_t)((ii + i) * k);
+                        for (int64_t p = kk; p < kend; p++) {
+                            double v0 = a0[p];
+                            const double * JX_RESTRICT brow = bd + offb + (size_t)(p * n + jj);
+                            for (int64_t j = 0; j < jn; j++) c0[j] += v0 * brow[j];
+                        }
+                    }
+                }
+                for (int64_t i = 0; i < in; i++) {
+                    double * JX_RESTRICT orow = od + offc + (size_t)((ii + i) * n + jj);
+                    const double * JX_RESTRICT crow = acc[i];
+                    for (int64_t j = 0; j < jn; j++) orow[j] = crow[j];
+                }
+            }
+        }
+        return;
+    }
     for (int64_t ii = 0; ii < m; ii += T) {
         int64_t iend = ii + T < m ? ii + T : m;
         for (int64_t jj = 0; jj < n; jj += T) {
@@ -1045,6 +1142,20 @@ static inline jx_tensor jx_transpose(jx_tensor a, int64_t x, int64_t y) {
 static inline jx_tensor jx_silu(jx_tensor a) {
     if (!jx_dtype_is_float(a.dtype)) jx_fail("silu requires a floating-point tensor");
     jx_tensor o = jx_like(a);
+    if (a.dtype == JX_F64) {
+        const double * JX_RESTRICT pa = (const double *)a.data;
+        double * JX_RESTRICT po = (double *)o.data;
+        size_t n = a.len;
+        for (size_t i = 0; i < n; i++) { double x = pa[i]; po[i] = x / (1.0 + exp(-x)); }
+        return o;
+    }
+    if (a.dtype == JX_F32) {
+        const float * JX_RESTRICT pa = (const float *)a.data;
+        float * JX_RESTRICT po = (float *)o.data;
+        size_t n = a.len;
+        for (size_t i = 0; i < n; i++) { double x = (double)pa[i]; po[i] = (float)(x / (1.0 + exp(-x))); }
+        return o;
+    }
     for (size_t i = 0; i < a.len; i++) {
         double x = jx_get_f(&a, i);
         jx_put_f(&o, i, x / (1.0 + exp(-x)));
@@ -1105,7 +1216,7 @@ static inline jx_tensor jx_causal_mask(jx_tensor a) {
 
 static inline void jx_try_fail(bool is_ok) { if (!is_ok) { exit(1); } }
 
-/* Provided for Jinx programs that declare extern "C" write_stdout_bytes(ptr, len) -> i32
+/* Provided for JNX programs that declare extern "C" write_stdout_bytes(ptr, len) -> i32
    (examples/05_streaming_pipeline.jnx). Standard C11 fwrite, so it works on Windows/MSVC as well.
    Returns the number of bytes written, or -1 on error. */
 int32_t write_stdout_bytes(const char *ptr, size_t len) {

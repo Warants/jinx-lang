@@ -1,4 +1,4 @@
-// Jinx Unified IR (JIR): typed lowering of the checked AST.
+// JNX Unified IR (JIR): typed lowering of the checked AST.
 //  - .to(@dev)            -> explicit DeviceTransfer
 //  - region blocks        -> RegionEnter / RegionExit
 //  - @fused fn bodies     -> FusedKernel blocks (elementwise chains fused into one kernel)

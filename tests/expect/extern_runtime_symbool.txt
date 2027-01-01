@@ -1,2 +1,2 @@
-redeclares an internal Jinx runtime symbol
+redeclares an internal JNX runtime symbol
 '__jx_intern'

@@ -29,7 +29,7 @@ impl TempDir {
         for attempt in 0..64u32 {
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
             let salt = { let x = Box::new(0u8); (&*x as *const u8 as usize) ^ (attempt as usize).wrapping_mul(0x9E37_79B9) };
-            let path = base.join(format!("jinx-run-{}-{}-{:x}-{}", std::process::id(), nanos, salt, attempt));
+            let path = base.join(format!("jnx-run-{}-{}-{:x}-{}", std::process::id(), nanos, salt, attempt));
             let created = {
                 #[cfg(windows)]
                 { win_temp::create_private_dir(&base, &path) }
@@ -141,7 +141,7 @@ fn resolve_gpu_backend_source(backend: &str) -> Result<std::path::PathBuf, Strin
         other => return Err(format!("onbekende --gpu-backend '{}' (ondersteund: cpu, metal, vulkan, rocm, nnapi)", other)),
     };
     // Kandidaat-bases: de werkmap en elke bovenliggende map van het (symlink → reële)
-    // executable-pad, zodat runtime/gpu/ gevonden wordt ongeacht waar jinx vandaan wordt
+    // executable-pad, zodat runtime/gpu/ gevonden wordt ongeacht waar jnx vandaan wordt
     // aangeroepen (bijv. via een symlink in ~/.local/bin).
     let mut bases: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(cwd) = std::env::current_dir() { bases.push(cwd); }
@@ -216,22 +216,22 @@ fn expand_includes(src: &str, base_dir: &std::path::Path, visited: &mut Vec<std:
 fn load_full(path: &str) -> (ast::Module, Vec<lexer::Token>) {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
-        Err(e) => { eprintln!("jinx: cannot read {}: {}", path, e); exit(2); }
+        Err(e) => { eprintln!("jnx: cannot read {}: {}", path, e); exit(2); }
     };
     if meta.is_file() && meta.len() > MAX_SOURCE_BYTES {
-        eprintln!("jinx: {}: error: source file is {} bytes, which exceeds the 16 MB limit ({} bytes)", path, meta.len(), MAX_SOURCE_BYTES);
+        eprintln!("jnx: {}: error: source file is {} bytes, which exceeds the 16 MB limit ({} bytes)", path, meta.len(), MAX_SOURCE_BYTES);
         exit(1);
     }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) => { eprintln!("jinx: cannot read {}: {}", path, e); exit(2); }
+        Err(e) => { eprintln!("jnx: cannot read {}: {}", path, e); exit(2); }
     };
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
-        eprintln!("jinx: {}: error: source file is {} bytes, which exceeds the 16 MB limit ({} bytes)", path, bytes.len(), MAX_SOURCE_BYTES);
+        eprintln!("jnx: {}: error: source file is {} bytes, which exceeds the 16 MB limit ({} bytes)", path, bytes.len(), MAX_SOURCE_BYTES);
         exit(1);
     }
     if bytes.len() >= 8 && bytes[..8] == container::MAGIC {
-        eprintln!("jinx: {}: error: dit is een single-file JNX-container; controleer met 'jinx verify' of bekijk met 'jinx unpack --list'", path);
+        eprintln!("jnx: {}: error: dit is een single-file JNX-container; controleer met 'jnx verify' of bekijk met 'jnx unpack --list'", path);
         exit(1);
     }
     // L2: ingebedde NUL-bytes worden geweigerd (geen stille C-string-truncatie).
@@ -243,7 +243,7 @@ fn load_full(path: &str) -> (ast::Module, Vec<lexer::Token>) {
     }
     let src = match String::from_utf8(bytes) {
         Ok(s) => s,
-        Err(e) => { eprintln!("jinx: cannot read {}: source is not valid UTF-8 ({})", path, e); exit(2); }
+        Err(e) => { eprintln!("jnx: cannot read {}: source is not valid UTF-8 ({})", path, e); exit(2); }
     };
     // Vouw `include "..."`-directives uit vóór het lexen (C-stijl, recursief, include-once).
     let base_dir = std::path::Path::new(path).parent()
@@ -280,7 +280,7 @@ fn check_or_exit(path: &str, m: &ast::Module, allow_extern: bool) {
 
 
 fn usage() -> ! {
-    eprintln!("usage: jinx check <file.jnx> [--allow-extern] [--no-extern] [--audit-json]\n       jinx ast <file.jnx>\n       jinx ir <file.jnx> [--allow-extern] [--no-extern]\n       jinx run <file.jnx|container.jnx> [--emit-c <out.c>] [--allow-extern] [--no-extern] [--timeout <sec>] [--max-mem-mb <MiB>] [--allow-unsigned] [--pubkey <pub>] [--key-file <sleutel>]\n       jinx keygen <pad>\n       jinx sign <container.jnx> --ed25519 <privesleutel>\n       jinx verify <container.jnx> --pubkey <pub>\n       jinx build --shared <file.jnx> -o <lib.so> [--allow-extern] [--no-extern]\n\n  extern \"C\" is standaard uitgeschakeld (veilig-by-default); --allow-extern is de opt-in.
+    eprintln!("usage: jnx check <file.jnx> [--allow-extern] [--no-extern] [--audit-json]\n       jnx ast <file.jnx>\n       jnx ir <file.jnx> [--allow-extern] [--no-extern]\n       jnx run <file.jnx|container.jnx> [--emit-c <out.c>] [--allow-extern] [--no-extern] [--timeout <sec>] [--max-mem-mb <MiB>] [--allow-unsigned] [--pubkey <pub>] [--key-file <sleutel>]\n       jnx keygen <pad>\n       jnx sign <container.jnx> --ed25519 <privesleutel>\n       jnx verify <container.jnx> --pubkey <pub>\n       jnx build --shared <file.jnx> -o <lib.so> [--allow-extern] [--no-extern]\n\n  extern \"C\" is standaard uitgeschakeld (veilig-by-default); --allow-extern is de opt-in.
   --allow-extern-fn=<naam> staat alleen de genoemde (niet-geblokkeerde) extern-symbolen toe (herhaalbaar).\n  --no-extern is een expliciete alias voor de standaard (extern uit).");
     exit(2)
 }
@@ -329,12 +329,12 @@ fn main() {
             // N4: expliciete allowlist; `--allow-extern-fn=<naam>` (herhaalbaar, of komma-gescheiden).
             let val = if a == "--allow-extern-fn" {
                 i += 1;
-                match args.get(i) { Some(v) => v.clone(), None => { eprintln!("jinx: --allow-extern-fn verwacht een symboolnaam (--allow-extern-fn=<naam>)"); exit(2); } }
+                match args.get(i) { Some(v) => v.clone(), None => { eprintln!("jnx: --allow-extern-fn verwacht een symboolnaam (--allow-extern-fn=<naam>)"); exit(2); } }
             } else { a["--allow-extern-fn=".len()..].to_string() };
             for n in val.split(',') {
                 let ok = !n.is_empty() && n.chars().enumerate().all(|(k, c)| c == '_' || c.is_ascii_alphabetic() || (k > 0 && c.is_ascii_digit()));
-                if !ok { eprintln!("jinx: ongeldige symboolnaam '{}' bij --allow-extern-fn (verwacht een C-identifier)", n); exit(2); }
-                if crate::audit::is_dangerous_extern(n) { eprintln!("jinx: '{}' is een geblokkeerd extern-symbool en kan niet met --allow-extern-fn worden toegestaan", n); exit(2); }
+                if !ok { eprintln!("jnx: ongeldige symboolnaam '{}' bij --allow-extern-fn (verwacht een C-identifier)", n); exit(2); }
+                if crate::audit::is_dangerous_extern(n) { eprintln!("jnx: '{}' is een geblokkeerd extern-symbool en kan niet met --allow-extern-fn worden toegestaan", n); exit(2); }
                 if !extern_fn_list.iter().any(|x| x == n) { extern_fn_list.push(n.to_string()); }
             }
             extern_fn_given = true;
@@ -350,16 +350,16 @@ fn main() {
             force = true;
         } else if a == "--target" && cmd == "build" {
             i += 1;
-            match args.get(i) { Some(v) => target = Some(v.clone()), None => { eprintln!("jinx build: --target verwacht een doel (wasm, riscv64)"); exit(2); } }
+            match args.get(i) { Some(v) => target = Some(v.clone()), None => { eprintln!("jnx build: --target verwacht een doel (wasm, riscv64)"); exit(2); } }
         } else if a == "--gpu-backend" && (cmd == "run" || cmd == "build") {
             i += 1;
-            match args.get(i) { Some(v) => gpu_backend = Some(v.clone()), None => { eprintln!("jinx: --gpu-backend verwacht cpu, metal, vulkan, rocm of nnapi"); exit(2); } }
+            match args.get(i) { Some(v) => gpu_backend = Some(v.clone()), None => { eprintln!("jnx: --gpu-backend verwacht cpu, metal, vulkan, rocm of nnapi"); exit(2); } }
         } else if a == "--timeout" && cmd == "run" {
             i += 1;
-            match args.get(i).and_then(|v| v.parse::<u64>().ok()) { Some(v) => timeout_s = v, None => { eprintln!("jinx run: --timeout verwacht een geheel aantal seconden (0 = uit)"); exit(2); } }
+            match args.get(i).and_then(|v| v.parse::<u64>().ok()) { Some(v) => timeout_s = v, None => { eprintln!("jnx run: --timeout verwacht een geheel aantal seconden (0 = uit)"); exit(2); } }
         } else if a == "--max-mem-mb" && cmd == "run" {
             i += 1;
-            match args.get(i).and_then(|v| v.parse::<u64>().ok()) { Some(v) => max_mem_mb = v, None => { eprintln!("jinx run: --max-mem-mb verwacht een geheel aantal MiB (0 = uit)"); exit(2); } }
+            match args.get(i).and_then(|v| v.parse::<u64>().ok()) { Some(v) => max_mem_mb = v, None => { eprintln!("jnx run: --max-mem-mb verwacht een geheel aantal MiB (0 = uit)"); exit(2); } }
         } else if a == "--allow-unsigned" && cmd == "run" {
             allow_unsigned = true;
         } else if a == "--pubkey" && cmd == "run" {
@@ -389,25 +389,25 @@ fn main() {
     let _ = EXTERN_FNS.set(if extern_fn_given && !force_no_extern { Some(extern_fn_list) } else { None });
     let mut path: &str = positional[0];
     let limits = sandbox::Limits { timeout_s, max_mem_mb, debug };
-    // Single-file container: alleen jinx run voert die uit, na integriteits- en handtekeningcontrole.
+    // Single-file container: alleen jnx run voert die uit, na integriteits- en handtekeningcontrole.
     let mut container_src: Option<std::path::PathBuf> = None;
     let container_guard: Option<TempDir>;
     if cmd == "run" && container::file_is_container(path) {
         let src = match container::source_for_run(path, allow_unsigned, key_file.as_deref(), pubkey_file.as_deref(), MAX_SOURCE_BYTES) {
             container::RunSource::Ok(b, _status) => b,
-            container::RunSource::Refused(e) => { eprintln!("jinx run: {}: geweigerd: {}", path, e); exit(1); }
-            container::RunSource::Invalid(e) => { eprintln!("jinx run: {}: ONGELDIG: {}", path, e); exit(1); }
+            container::RunSource::Refused(e) => { eprintln!("jnx run: {}: geweigerd: {}", path, e); exit(1); }
+            container::RunSource::Invalid(e) => { eprintln!("jnx run: {}: ONGELDIG: {}", path, e); exit(1); }
         };
-        let t = match TempDir::new_exclusive() { Ok(t) => t, Err(e) => { eprintln!("jinx: cannot create temp dir: {}", e); exit(2); } };
+        let t = match TempDir::new_exclusive() { Ok(t) => t, Err(e) => { eprintln!("jnx: cannot create temp dir: {}", e); exit(2); } };
         let sp = t.path.join("container_bron.jnx");
-        if let Err(e) = std::fs::write(&sp, &src) { eprintln!("jinx: cannot write extracted source: {}", e); drop(t); exit(2); }
+        if let Err(e) = std::fs::write(&sp, &src) { eprintln!("jnx: cannot write extracted source: {}", e); drop(t); exit(2); }
         container_src = Some(sp);
         container_guard = Some(t);
         // Standaard geen extern "C" uit containers; alleen expliciete --allow-extern (en niet --no-extern).
     } else {
         container_guard = None;
         if allow_unsigned || pubkey_file.is_some() || key_file.is_some() {
-            eprintln!("jinx run: --allow-unsigned, --pubkey en --key-file gelden alleen voor een single-file JNX-container");
+            eprintln!("jnx run: --allow-unsigned, --pubkey en --key-file gelden alleen voor een single-file JNX-container");
             exit(2);
         }
     }
@@ -436,7 +436,7 @@ fn main() {
             let c = generate_or_exit(path, &module);
             let tmp = match TempDir::new_exclusive() {
                 Ok(t) => t,
-                Err(e) => { eprintln!("jinx: cannot create temp dir: {}", e); exit(2); }
+                Err(e) => { eprintln!("jnx: cannot create temp dir: {}", e); exit(2); }
             };
             let code = run_in_temp(path, &c, &tmp.path, emit_c.as_deref(), debug, force, gpu_backend.as_deref(), &limits);
             drop(tmp);
@@ -446,41 +446,41 @@ fn main() {
             if let Some(ref tgt) = target {
                 match tgt.as_str() {
                     "wasm" => {
-                        let out = match out_lib { Some(o) => o, None => { eprintln!("jinx build --target wasm: ontbrekende uitvoer; gebruik -o <out.wasm>"); exit(2); } };
-                        if let Err(e) = validate_output_path(&out, force) { eprintln!("jinx build: {}", e); exit(1); }
+                        let out = match out_lib { Some(o) => o, None => { eprintln!("jnx build --target wasm: ontbrekende uitvoer; gebruik -o <out.wasm>"); exit(2); } };
+                        if let Err(e) = validate_output_path(&out, force) { eprintln!("jnx build: {}", e); exit(1); }
                         check_or_exit(path, &module, allow_extern);
                         let irm = ir::lower(&module);
                         let wasm = match codegen_wasm::generate(&irm) {
                             Ok(b) => b,
                             Err(errs) => { for e in errs { eprintln!("{}: error: {}", path, e); } exit(1); }
                         };
-                        if let Err(e) = std::fs::write(&out, &wasm) { eprintln!("jinx build: kan {} niet schrijven: {}", out, e); exit(2); }
+                        if let Err(e) = std::fs::write(&out, &wasm) { eprintln!("jnx build: kan {} niet schrijven: {}", out, e); exit(2); }
                         println!("{}: wasm module -> {} ({} bytes)", path, out, wasm.len());
                         exit(0);
                     }
                     "riscv64" => {
                         if out_lib.is_none() && emit_c.is_none() {
-                            eprintln!("jinx build --target riscv64: ontbrekende uitvoer; gebruik -o <out> en/of --emit-c <out.c>");
+                            eprintln!("jnx build --target riscv64: ontbrekende uitvoer; gebruik -o <out> en/of --emit-c <out.c>");
                             exit(2);
                         }
                         if let Some(ref o) = out_lib {
-                            if let Err(e) = validate_output_path(o, force) { eprintln!("jinx build: {}", e); exit(1); }
+                            if let Err(e) = validate_output_path(o, force) { eprintln!("jnx build: {}", e); exit(1); }
                         }
                         if let Some(ref ec) = emit_c {
-                            if let Err(e) = validate_output_path(ec, force) { eprintln!("jinx build --emit-c: {}", e); exit(1); }
+                            if let Err(e) = validate_output_path(ec, force) { eprintln!("jnx build --emit-c: {}", e); exit(1); }
                         }
                         check_or_exit(path, &module, allow_extern);
                         let c = generate_or_exit(path, &module);
                         exit(build_riscv64(path, &c, out_lib.as_deref(), emit_c.as_deref(), debug, gpu_backend.as_deref()));
                     }
                     _ => {
-                        eprintln!("jinx build: onbekend --target '{}' (ondersteund: wasm, riscv64)", tgt);
+                        eprintln!("jnx build: onbekend --target '{}' (ondersteund: wasm, riscv64)", tgt);
                         exit(2);
                     }
                 }
             }
-            if !shared { eprintln!("jinx build: gebruik 'jinx build --shared <file.jnx> -o <lib.so>', 'jinx build --target wasm <file.jnx> -o <out.wasm>' of 'jinx build --target riscv64 <file.jnx> -o <out>'"); exit(2); }
-            let out = match out_lib { Some(o) => o, None => { eprintln!("jinx build --shared: ontbrekende uitvoer; gebruik -o <lib.so>"); exit(2); } };
+            if !shared { eprintln!("jnx build: gebruik 'jnx build --shared <file.jnx> -o <lib.so>', 'jnx build --target wasm <file.jnx> -o <out.wasm>' of 'jnx build --target riscv64 <file.jnx> -o <out>'"); exit(2); }
+            let out = match out_lib { Some(o) => o, None => { eprintln!("jnx build --shared: ontbrekende uitvoer; gebruik -o <lib.so>"); exit(2); } };
             check_or_exit(path, &module, allow_extern);
             let c = generate_or_exit(path, &module);
             exit(build_shared(path, &c, &out, debug, force, gpu_backend.as_deref()));
@@ -528,12 +528,12 @@ fn choose_riscv64_cc() -> Option<(std::path::PathBuf, bool)> {
     None
 }
 
-/// `jinx build --target riscv64`: genereert strikt portabele C11-code en cross-compileert
+/// `jnx build --target riscv64`: genereert strikt portabele C11-code en cross-compileert
 /// voor riscv64-linux-gnu als een cross-compiler aanwezig is.
 fn build_riscv64(path: &str, c: &str, out: Option<&str>, emit_c: Option<&str>, debug: bool, gpu_backend: Option<&str>) -> i32 {
     if let Some(ec) = emit_c {
         if let Err(e) = std::fs::write(ec, c) {
-            eprintln!("jinx build --target riscv64: kan {} niet schrijven: {}", ec, e);
+            eprintln!("jnx build --target riscv64: kan {} niet schrijven: {}", ec, e);
             return 2;
         }
         println!("{}: riscv64 C11 -> {} ({} bytes)", path, ec, c.len());
@@ -545,24 +545,24 @@ fn build_riscv64(path: &str, c: &str, out: Option<&str>, emit_c: Option<&str>, d
     let gpu_src = match gpu_backend {
         Some(b) => match resolve_gpu_backend_source(b) {
             Ok(p) => Some(p),
-            Err(e) => { eprintln!("jinx build --target riscv64: {}", e); return 2; }
+            Err(e) => { eprintln!("jnx build --target riscv64: {}", e); return 2; }
         },
         None => None,
     };
     let (cc, is_clang) = match choose_riscv64_cc() {
         Some(v) => v,
         None => {
-            eprintln!("jinx build --target riscv64: geen RISC-V cross-compiler gevonden (verwacht riscv64-linux-gnu-gcc of clang met /usr/riscv64-linux-gnu sysroot, of zet RISCV64_CC). Gebruik --emit-c <out.c> om strikt portabele C11-broncode uit te schrijven.");
+            eprintln!("jnx build --target riscv64: geen RISC-V cross-compiler gevonden (verwacht riscv64-linux-gnu-gcc of clang met /usr/riscv64-linux-gnu sysroot, of zet RISCV64_CC). Gebruik --emit-c <out.c> om strikt portabele C11-broncode uit te schrijven.");
             return 2;
         }
     };
     let tmp = match TempDir::new_exclusive() {
         Ok(t) => t,
-        Err(e) => { eprintln!("jinx build --target riscv64: kan temp-map niet maken: {}", e); return 2; }
+        Err(e) => { eprintln!("jnx build --target riscv64: kan temp-map niet maken: {}", e); return 2; }
     };
     let cfile = tmp.path.join("riscv64_out.c");
     if let Err(e) = std::fs::write(&cfile, c) {
-        eprintln!("jinx build --target riscv64: kan C niet schrijven: {}", e);
+        eprintln!("jnx build --target riscv64: kan C niet schrijven: {}", e);
         return 2;
     }
     let mut cmd = Command::new(&cc);
@@ -583,44 +583,44 @@ fn build_riscv64(path: &str, c: &str, out: Option<&str>, emit_c: Option<&str>, d
         Ok(o) => {
             eprint!("{}", String::from_utf8_lossy(&o.stdout));
             eprint!("{}", String::from_utf8_lossy(&o.stderr));
-            eprintln!("jinx build --target riscv64: cross-compilatie mislukt");
+            eprintln!("jnx build --target riscv64: cross-compilatie mislukt");
             1
         }
         Err(e) => {
-            eprintln!("jinx build --target riscv64: kan '{}' niet starten: {}", cc.display(), e);
+            eprintln!("jnx build --target riscv64: kan '{}' niet starten: {}", cc.display(), e);
             2
         }
     }
 }
 
-/// `jinx build --shared`: compileert de gegenereerde C11 als gedeelde bibliotheek met een
+/// `jnx build --shared`: compileert de gegenereerde C11 als gedeelde bibliotheek met een
 /// veilige, geversioneerde C-ABI-wrapper (`jx_abi_validate_buf`, `jx_shared_run`, `jx_abi_last_error`).
 /// N9: runtime-fouten (OOB, OOM, regio vol, deling door 0) roepen geen `abort()` aan maar geven
 /// een foutcode terug via `setjmp`/`longjmp`.
 fn build_shared(path: &str, c: &str, out: &str, debug: bool, force: bool, gpu_backend: Option<&str>) -> i32 {
     if let Err(e) = validate_output_path(out, force) {
-        eprintln!("jinx build --shared: {}", e);
+        eprintln!("jnx build --shared: {}", e);
         return 1;
     }
     let tmp = match TempDir::new_exclusive() {
         Ok(t) => t,
-        Err(e) => { eprintln!("jinx: cannot create temp dir: {}", e); return 2; }
+        Err(e) => { eprintln!("jnx: cannot create temp dir: {}", e); return 2; }
     };
     let cfile = tmp.path.join("out.c");
     let mut src = String::from("#define JX_SHARED_LIB 1\n#define main jx_module_main\n");
     src.push_str(c);
     src.push_str(SHARED_ABI_C);
-    if let Err(e) = std::fs::write(&cfile, src) { eprintln!("jinx: cannot write C: {}", e); return 2; }
+    if let Err(e) = std::fs::write(&cfile, src) { eprintln!("jnx: cannot write C: {}", e); return 2; }
     let gpu_src = match gpu_backend {
         Some(b) => match resolve_gpu_backend_source(b) {
             Ok(p) => Some(p),
-            Err(e) => { eprintln!("jinx build --shared: {}", e); return 2; }
+            Err(e) => { eprintln!("jnx build --shared: {}", e); return 2; }
         },
         None => None,
     };
     let (cc, msvc) = match choose_cc() {
         Ok(v) => v,
-        Err(e) => { eprintln!("jinx: {}", e); return 2; }
+        Err(e) => { eprintln!("jnx: {}", e); return 2; }
     };
     let mut cmd = Command::new(&cc);
     if msvc {
@@ -651,17 +651,17 @@ fn build_shared(path: &str, c: &str, out: &str, debug: bool, force: bool, gpu_ba
         Ok(o) => {
             eprint!("{}", String::from_utf8_lossy(&o.stdout));
             eprint!("{}", String::from_utf8_lossy(&o.stderr));
-            eprintln!("jinx: C compilation failed"); 1 }
-        Err(e) => { eprintln!("jinx: cannot run C compiler '{}': {} (install a C11 compiler or set CC)", cc.display(), e); 2 }
+            eprintln!("jnx: C compilation failed"); 1 }
+        Err(e) => { eprintln!("jnx: cannot run C compiler '{}': {} (install a C11 compiler or set CC)", cc.display(), e); 2 }
     };
     drop(tmp);
     code
 }
 
-/// Veilige, geversioneerde C-ABI-wrapper die aan elke gedeelde Jinx-bibliotheek wordt toegevoegd (N9 + N15).
+/// Veilige, geversioneerde C-ABI-wrapper die aan elke gedeelde JNX-bibliotheek wordt toegevoegd (N9 + N15).
 const SHARED_ABI_C: &str = r#"
 
-/* ---- Jinx veilige C-ABI-wrapper (jinx build --shared, v1.1 / 1001) ---- */
+/* ---- JNX veilige C-ABI-wrapper (jnx build --shared, v1.1 / 1001) ---- */
 #if defined(_WIN32)
 #define JX_SHARED_EXPORT __declspec(dllexport)
 #else
@@ -727,7 +727,7 @@ JX_SHARED_EXPORT int32_t jx_abi_validate_buf(const jx_buf_t *buf) {
 JX_SHARED_EXPORT int32_t jx_abi_version(void) { return (int32_t)JX_ABI_VERSION_CURRENT; }
 JX_SHARED_EXPORT const char *jx_abi_last_error(void) { return jx_err_msg; }
 
-/* Voert het Jinx-programma uit nadat de uitvoerbuffer is gevalideerd (moet f64 met >= 3 elementen zijn).
+/* Voert het JNX-programma uit nadat de uitvoerbuffer is gevalideerd (moet f64 met >= 3 elementen zijn).
    N9: vangt elke runtime-fout (OOB, regio vol, OOM, deling door 0) af met setjmp/longjmp en geeft
    JX_ABI_ERR_RUNTIME terug in plaats van het hostproces met abort() te beëindigen. */
 JX_SHARED_EXPORT int32_t jx_shared_run(jx_buf_t *out) {
@@ -749,7 +749,7 @@ JX_SHARED_EXPORT int32_t jx_shared_run(jx_buf_t *out) {
 }
 "#;
 
-/// B6: `jinx check --audit-json`. Print een JSON-rapport vanaf de echte lexer/AST.
+/// B6: `jnx check --audit-json`. Print een JSON-rapport vanaf de echte lexer/AST.
 /// Bij lex-/parsefouten of geweigerde bestanden (te groot, NUL) wordt ook geldige JSON
 /// met `ok: false` en de foutmelding als finding geprint.
 fn audit_json_report(path: &str, allow_extern: bool) -> ! {
@@ -759,10 +759,10 @@ fn audit_json_report(path: &str, allow_extern: bool) -> ! {
     };
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
-        Err(e) => { eprintln!("jinx: cannot read {}: {}", path, e); exit(2); }
+        Err(e) => { eprintln!("jnx: cannot read {}: {}", path, e); exit(2); }
     };
     if meta.is_file() && meta.len() > MAX_SOURCE_BYTES { fail(format!("source file exceeds the 16 MB limit ({} bytes)", meta.len())); }
-    let bytes = match std::fs::read(path) { Ok(b) => b, Err(e) => { eprintln!("jinx: cannot read {}: {}", path, e); exit(2); } };
+    let bytes = match std::fs::read(path) { Ok(b) => b, Err(e) => { eprintln!("jnx: cannot read {}: {}", path, e); exit(2); } };
     if bytes.len() as u64 > MAX_SOURCE_BYTES { fail(format!("source file exceeds the 16 MB limit ({} bytes)", bytes.len())); }
     if bytes.contains(&0) { fail("NUL byte (\\0) in .jnx source".into()); }
     let src = match String::from_utf8(bytes) { Ok(s) => s, Err(_) => fail("source is not valid UTF-8".into()) };
@@ -798,28 +798,90 @@ fn audit_json_report(path: &str, allow_extern: bool) -> ! {
     exit(if ok { 0 } else { 1 })
 }
 
+
+fn run_cache_enabled(debug: bool, gpu_backend: Option<&str>) -> bool {
+    if debug || gpu_backend.is_some() { return false; }
+    !matches!(std::env::var("JNX_NO_CACHE").as_deref(), Ok(v) if !v.is_empty() && v != "0")
+}
+
+fn run_cache_key(cc: &std::path::Path, msvc: bool, c: &str) -> String {
+    let mut buf = Vec::with_capacity(64 + c.len());
+    buf.extend_from_slice(b"jnx-run-cache-v1\0");
+    buf.extend_from_slice(cc.to_string_lossy().as_bytes());
+    buf.push(0);
+    buf.extend_from_slice(if msvc { b"msvc-O2" } else { b"c11-O3-sp" });
+    buf.push(0);
+    buf.extend_from_slice(c.as_bytes());
+    sha256::hex(&sha256::sha256(&buf))
+}
+
+fn run_cache_dir() -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("jnx-cache");
+    if let Ok(meta) = std::fs::symlink_metadata(&dir) {
+        if meta.file_type().is_symlink() || !meta.is_dir() { return None; }
+        return Some(dir);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(&dir).ok()?;
+    }
+    Some(dir)
+}
+
+fn try_store_cached_bin(src: &std::path::Path, dst: &std::path::Path) {
+    let Some(parent) = dst.parent() else { return; };
+    let tmp = parent.join(format!(".tmp-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    if std::fs::copy(src, &tmp).is_ok() {
+        let _ = std::fs::rename(&tmp, dst);
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// Compileert en draait de gegenereerde C in `dir`. Geeft de exitcode terug in plaats van
 /// `exit()` aan te roepen, zodat de TempDir-guard de map op elk pad opruimt.
 fn run_in_temp(path: &str, c: &str, dir: &std::path::Path, emit_c: Option<&str>, debug: bool, force: bool, gpu_backend: Option<&str>, limits: &sandbox::Limits) -> i32 {
     let _ = path;
     let cfile = dir.join("out.c");
     let bin = dir.join(if cfg!(windows) { "out.exe" } else { "out" });
-    if let Err(e) = std::fs::write(&cfile, c) { eprintln!("jinx: cannot write C: {}", e); return 2; }
+    if let Err(e) = std::fs::write(&cfile, c) { eprintln!("jnx: cannot write C: {}", e); return 2; }
     if let Some(out) = emit_c {
-        if let Err(e) = validate_output_path(out, force) { eprintln!("jinx run --emit-c: {}", e); return 1; }
-        if let Err(e) = std::fs::write(out, c) { eprintln!("jinx: cannot write {}: {}", out, e); return 2; }
+        if let Err(e) = validate_output_path(out, force) { eprintln!("jnx run --emit-c: {}", e); return 1; }
+        if let Err(e) = std::fs::write(out, c) { eprintln!("jnx: cannot write {}: {}", out, e); return 2; }
     }
     let gpu_src = match gpu_backend {
         Some(b) => match resolve_gpu_backend_source(b) {
             Ok(p) => Some(p),
-            Err(e) => { eprintln!("jinx run: {}", e); return 2; }
+            Err(e) => { eprintln!("jnx run: {}", e); return 2; }
         },
         None => None,
     };
     let (cc, msvc) = match choose_cc() {
         Ok(v) => v,
-        Err(e) => { eprintln!("jinx: {}", e); return 2; }
+        Err(e) => { eprintln!("jnx: {}", e); return 2; }
     };
+    let cached_bin = if run_cache_enabled(debug, gpu_backend) {
+        run_cache_dir().map(|d| {
+            let ext = if cfg!(windows) { ".exe" } else { "" };
+            d.join(format!("{}{}", run_cache_key(&cc, msvc, c), ext))
+        })
+    } else {
+        None
+    };
+    if let Some(ref cb) = cached_bin {
+        if std::fs::symlink_metadata(cb).map(|m| m.file_type().is_file()).unwrap_or(false) {
+            return match sandbox::run_limited(cb, limits) {
+                sandbox::RunOutcome::Exited(s) => s.code().unwrap_or(1),
+                sandbox::RunOutcome::Timeout => { eprintln!("jnx run: programma overschreed de tijdslimiet van {} s en is gestopt (hele procesgroep)", limits.timeout_s); 124 }
+                sandbox::RunOutcome::Failed(e) => { eprintln!("{}", e); 2 }
+            };
+        }
+    }
     let mut cmd = Command::new(&cc);
     if msvc {
         cmd.arg("/nologo").arg("/std:c11");
@@ -848,7 +910,7 @@ fn run_in_temp(path: &str, c: &str, dir: &std::path::Path, emit_c: Option<&str>,
             if let Some(ref gp) = gpu_src { cmd.arg(gp); }
             match resolve_gpu_backend_source("cpu") {
                 Ok(cp) => { cmd.arg(cp); }
-                Err(e) => { eprintln!("jinx run: {}", e); return 2; }
+                Err(e) => { eprintln!("jnx run: {}", e); return 2; }
             }
             cmd.arg("-framework").arg("Metal").arg("-framework").arg("Foundation");
         } else if let Some(ref gp) = gpu_src {
@@ -863,12 +925,15 @@ fn run_in_temp(path: &str, c: &str, dir: &std::path::Path, emit_c: Option<&str>,
         Ok(o) => {
             eprint!("{}", String::from_utf8_lossy(&o.stdout));
             eprint!("{}", String::from_utf8_lossy(&o.stderr));
-            eprintln!("jinx: C compilation failed"); return 1; }
-        Err(e) => { eprintln!("jinx: cannot run C compiler '{}': {} (install a C11 compiler or set CC)", cc.display(), e); return 2; }
+            eprintln!("jnx: C compilation failed"); return 1; }
+        Err(e) => { eprintln!("jnx: cannot run C compiler '{}': {} (install a C11 compiler or set CC)", cc.display(), e); return 2; }
+    }
+    if let Some(ref cb) = cached_bin {
+        try_store_cached_bin(&bin, cb);
     }
     match sandbox::run_limited(&bin, limits) {
         sandbox::RunOutcome::Exited(s) => s.code().unwrap_or(1),
-        sandbox::RunOutcome::Timeout => { eprintln!("jinx run: programma overschreed de tijdslimiet van {} s en is gestopt (hele procesgroep)", limits.timeout_s); 124 }
+        sandbox::RunOutcome::Timeout => { eprintln!("jnx run: programma overschreed de tijdslimiet van {} s en is gestopt (hele procesgroep)", limits.timeout_s); 124 }
         sandbox::RunOutcome::Failed(e) => { eprintln!("{}", e); 2 }
     }
 }
@@ -884,7 +949,19 @@ mod path_and_cc_tests {
         assert!(validate_output_path("sub/COM1.so", true).is_err());
         assert!(validate_output_path(r"\\server\share\out.jnx", true).is_err());
         assert!(validate_output_path("//server/share/out.jnx", true).is_err());
-        assert!(validate_output_path("/tmp/jinx_w2_nonexistent_12345.out", false).is_ok());
+        assert!(validate_output_path("/tmp/jnx_w2_nonexistent_12345.out", false).is_ok());
+    }
+
+    #[test]
+    fn run_cache_key_changes_with_compiler_or_code() {
+        let k1 = run_cache_key(std::path::Path::new("/usr/bin/clang"), false, "int main(){return 0;}");
+        let k2 = run_cache_key(std::path::Path::new("/usr/bin/clang"), false, "int main(){return 0;}");
+        let k3 = run_cache_key(std::path::Path::new("/usr/bin/gcc"), false, "int main(){return 0;}");
+        let k4 = run_cache_key(std::path::Path::new("/usr/bin/clang"), false, "int main(){return 1;}");
+        assert_eq!(k1, k2);
+        assert_eq!(k1.len(), 64);
+        assert_ne!(k1, k3);
+        assert_ne!(k1, k4);
     }
 
     #[test]

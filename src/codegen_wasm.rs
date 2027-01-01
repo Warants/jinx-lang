@@ -1,4 +1,4 @@
-// Zero-dependency WebAssembly 1.0 binary backend for Jinx (MVP core).
+// Zero-dependency WebAssembly 1.0 binary backend for JNX (MVP core).
 // Emits valid `\0asm\x01\0\0\0` modules for scalar functions, arithmetic, control flow,
 // loops, casts and inter-function calls. Rejects host-only constructs (extern "C", unsafe,
 // regions, tensors, strings) with explicit compile errors.
@@ -584,7 +584,7 @@ pub fn generate(m: &IrModule) -> Result<Vec<u8>, Vec<String>> {
         push_u32_leb(&mut func_sec, idx as u32);
     }
 
-    // 3. Export section (export every function by its Jinx name)
+    // 3. Export section (export every function by its JNX name)
     let mut export_sec = Vec::new();
     push_u32_leb(&mut export_sec, fn_order.len() as u32);
     for (idx, f) in fn_order.iter().enumerate() {

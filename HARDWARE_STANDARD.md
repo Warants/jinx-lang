@@ -1,4 +1,4 @@
-# Jinx: 1 Code, 1 Standard
+# JNX: 1 Code, 1 Standard
 
 Doel: één `.jnx`-bestand, één numeriek contract, op NVIDIA, AMD, Apple Silicon en CPU, onder Windows, macOS en Linux. Een GPU is een GPU en een CPU is een CPU; het besturingssysteem bepaalt de uitkomst niet. Maximale prestaties met zo min mogelijk installatie bij de eindgebruiker.
 
@@ -16,7 +16,7 @@ Doel: één `.jnx`-bestand, één numeriek contract, op NVIDIA, AMD, Apple Silic
 - **Eén IR, meerdere backends.** De JIR legt vormen, dtypes en regio's vast. De backend-keuze gebeurt pas bij het bouwen/uitvoeren en verandert de bron niet.
 - **Hardware-zelfcheck in plaats van OS-keuze.** De backend wordt gekozen op basis van aanwezige hardware (CPU, CUDA, ROCm, Vulkan, Metal), niet op basis van Windows/macOS/Linux. Zie `integrations/hardware_check.jnx` en `profiles/cross_vendor_standard.jnx`.
 - **Deterministisch referentiepad.** Zolang een GPU-backend niet gebouwd is (Fase 2C), valt elk profiel terug op het CPU-referentiepad in standaard C11. Daardoor is de checksum nu op elk platform bit-identiek.
-- **Minimale installatie.** `jinx run` genereert C11 en roept één aanwezige C-compiler aan (`$CC`, anders cc/clang/gcc, op Windows ook MSVC). De runtime is één C-bestand zonder externe afhankelijkheden. GPU-backends worden later als optionele bibliotheken gekoppeld; wie alleen CPU gebruikt, installeert niets extra's.
+- **Minimale installatie.** `jnx run` genereert C11 en roept één aanwezige C-compiler aan (`$CC`, anders cc/clang/gcc, op Windows ook MSVC). De runtime is één C-bestand zonder externe afhankelijkheden. GPU-backends worden later als optionele bibliotheken gekoppeld; wie alleen CPU gebruikt, installeert niets extra's.
 
 Stand vandaag: alleen de C11 CPU-backend bestaat en is getest. CUDA, ROCm, Vulkan en Metal zijn ontwerp, nog geen werkende code.
 
@@ -34,7 +34,7 @@ De modelkern (`mlp_checksum`) is in alle drie de bestanden letterlijk gelijk. Al
 
 Gemeten opslag voor dezelfde gewichten [256, 128] in het RTX 3060-profiel: f64 262144 bytes, f16 65536 bytes, fp8 32768 bytes.
 
-Let op: Jinx heeft geen `include`/`import`, dus de kern is per bestand gekopieerd. De testsuite controleert dat de checksum in elk profiel gelijk blijft.
+Let op: JNX heeft geen `include`/`import`, dus de kern is per bestand gekopieerd. De testsuite controleert dat de checksum in elk profiel gelijk blijft.
 
 ## 3. Variantenstrategie: van RTX 3060 12 GB naar B300
 
@@ -60,9 +60,9 @@ Bron: `benchmarks/results/results.md` (Intel Xeon, 8 logische CPUs, Linux x86_64
 
 | Variant | Mediaan runtime (s) |
 |---|---:|
-| Jinx (`jinx run`, cc -O3) | 0,0331 |
-| Jinx (gegenereerde C11, gcc -O3) | 0,0347 |
-| Jinx (gegenereerde C11, clang -O3) | 0,0288 |
+| JNX (`jnx run`, cc -O3) | 0,0331 |
+| JNX (gegenereerde C11, gcc -O3) | 0,0347 |
+| JNX (gegenereerde C11, clang -O3) | 0,0288 |
 | C++17 (clang++ -O3) | 0,0954 |
 | Rust (opt-level=3) | 0,0950 |
 | Python + NumPy | 0,1040 |
@@ -90,7 +90,7 @@ Opmerkingen:
 - Echte GPU-backends (Metal, CUDA, ROCm, Vulkan) achter `@gpu`.
 - Automatische keuze van tegel/batch per geheugenbudget.
 - Metingen op echte hardware: RTX 3060 (Windows-desktop), Apple M2 Max, en gehuurde H100/B200/B300.
-- `jinx build --shared` voor koppeling met Python/C++/Rust (ComfyUI, Obsidian, Atomic Chat).
+- `jnx build --shared` voor koppeling met Python/C++/Rust (ComfyUI, Obsidian, Atomic Chat).
 
 ## 6. Uniforme resource-laag: Samsung, Windows-desktop en Macintosh
 
@@ -110,7 +110,7 @@ Harde balansregels (getest in `tests/run_tests.sh`):
 | R2 | lichte modellen mogen parallel | licht model op bezette Mac → `parallel` |
 | R3 | vrij geheugen < 25% | zware taak → verplaatsen naar desktop of pauzeren; lichte taak → `terugschalen_licht` |
 
-Eerlijke beperking: de balancer is een uitvoerbare beslislogica in Jinx. Hij leest nog niet zelf `/proc`, `sysctl` of Android-geheugenstatus; de invoerwaarden (vrij percentage, actieve modellen) worden in het model meegegeven. Er zijn geen echte GPU-backends (CUDA/Metal/Vulkan) gebouwd; `@gpu` draait nog in hostgeheugen.
+Eerlijke beperking: de balancer is een uitvoerbare beslislogica in JNX. Hij leest nog niet zelf `/proc`, `sysctl` of Android-geheugenstatus; de invoerwaarden (vrij percentage, actieve modellen) worden in het model meegegeven. Er zijn geen echte GPU-backends (CUDA/Metal/Vulkan) gebouwd; `@gpu` draait nog in hostgeheugen.
 
 ## 7. GGUF en embedded single-file `.jnx`
 

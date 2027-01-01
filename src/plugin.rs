@@ -134,7 +134,7 @@ pub fn load_plugin(path: &str, sha256_pin: &str) -> Result<PluginHandle, String>
     }
 }
 
-/// `jinx plugin-verify <absoluut-pad> --sha256 <hex>` en `jinx plugin-hash <absoluut-pad>`.
+/// `jnx plugin-verify <absoluut-pad> --sha256 <hex>` en `jnx plugin-hash <absoluut-pad>`.
 pub fn cmd_plugin(cmd: &str, args: &[String]) -> ! {
     use std::process::exit;
     let mut path: Option<&str> = None;
@@ -144,37 +144,37 @@ pub fn cmd_plugin(cmd: &str, args: &[String]) -> ! {
         let a = args[i].as_str();
         if a == "--sha256" {
             i += 1;
-            match args.get(i) { Some(v) if pin.is_none() => pin = Some(v.as_str()), _ => { eprintln!("jinx {}: --sha256 verwacht één hexadecimale waarde", cmd); exit(2); } }
+            match args.get(i) { Some(v) if pin.is_none() => pin = Some(v.as_str()), _ => { eprintln!("jnx {}: --sha256 verwacht één hexadecimale waarde", cmd); exit(2); } }
         } else if let Some(v) = a.strip_prefix("--sha256=") {
-            if pin.is_some() { eprintln!("jinx {}: --sha256 dubbel opgegeven", cmd); exit(2); }
+            if pin.is_some() { eprintln!("jnx {}: --sha256 dubbel opgegeven", cmd); exit(2); }
             pin = Some(v);
         } else if a.starts_with('-') || path.is_some() {
-            eprintln!("gebruik: jinx plugin-verify <absoluut-pad> --sha256 <hex>\n        jinx plugin-hash <absoluut-pad>");
+            eprintln!("gebruik: jnx plugin-verify <absoluut-pad> --sha256 <hex>\n        jnx plugin-hash <absoluut-pad>");
             exit(2);
         } else {
             path = Some(a);
         }
         i += 1;
     }
-    let path = match path { Some(p) => p, None => { eprintln!("gebruik: jinx plugin-verify <absoluut-pad> --sha256 <hex>\n        jinx plugin-hash <absoluut-pad>"); exit(2); } };
+    let path = match path { Some(p) => p, None => { eprintln!("gebruik: jnx plugin-verify <absoluut-pad> --sha256 <hex>\n        jnx plugin-hash <absoluut-pad>"); exit(2); } };
     if cmd == "plugin-hash" {
         // Alleen de hash van een absoluut, gecanoniseerd, niet-symlink bestand tonen (zelfde padregels).
-        if !Path::new(path).is_absolute() { eprintln!("jinx plugin-hash: plugin-pad '{}' is relatief; alleen een absoluut, gecanoniseerd pad is toegestaan", path); exit(1); }
-        let meta = match std::fs::symlink_metadata(path) { Ok(m) => m, Err(e) => { eprintln!("jinx plugin-hash: {}", e); exit(1); } };
-        if meta.file_type().is_symlink() || !meta.is_file() { eprintln!("jinx plugin-hash: '{}' is een symlink of geen gewoon bestand", path); exit(1); }
-        if std::fs::canonicalize(path).map(|r| r.as_os_str() != std::ffi::OsStr::new(path)).unwrap_or(true) { eprintln!("jinx plugin-hash: '{}' is niet gecanoniseerd", path); exit(1); }
-        let mut f = match open_nofollow(Path::new(path)) { Ok(f) => f, Err(e) => { eprintln!("jinx plugin-hash: {}", e); exit(1); } };
+        if !Path::new(path).is_absolute() { eprintln!("jnx plugin-hash: plugin-pad '{}' is relatief; alleen een absoluut, gecanoniseerd pad is toegestaan", path); exit(1); }
+        let meta = match std::fs::symlink_metadata(path) { Ok(m) => m, Err(e) => { eprintln!("jnx plugin-hash: {}", e); exit(1); } };
+        if meta.file_type().is_symlink() || !meta.is_file() { eprintln!("jnx plugin-hash: '{}' is een symlink of geen gewoon bestand", path); exit(1); }
+        if std::fs::canonicalize(path).map(|r| r.as_os_str() != std::ffi::OsStr::new(path)).unwrap_or(true) { eprintln!("jnx plugin-hash: '{}' is niet gecanoniseerd", path); exit(1); }
+        let mut f = match open_nofollow(Path::new(path)) { Ok(f) => f, Err(e) => { eprintln!("jnx plugin-hash: {}", e); exit(1); } };
         let mut h = Sha256::new();
         let mut buf = vec![0u8; 64 * 1024];
         loop {
-            match f.read(&mut buf) { Ok(0) => break, Ok(n) => h.update(&buf[..n]), Err(e) => { eprintln!("jinx plugin-hash: leesfout: {}", e); exit(1); } }
+            match f.read(&mut buf) { Ok(0) => break, Ok(n) => h.update(&buf[..n]), Err(e) => { eprintln!("jnx plugin-hash: leesfout: {}", e); exit(1); } }
         }
         println!("{}", hex(&h.finish()));
         exit(0);
     }
-    let pin = match pin { Some(p) => p, None => { eprintln!("jinx plugin-verify: hash-pin ontbreekt; geef --sha256 <hex> op (zonder pin wordt een plugin nooit geaccepteerd)"); exit(1); } };
+    let pin = match pin { Some(p) => p, None => { eprintln!("jnx plugin-verify: hash-pin ontbreekt; geef --sha256 <hex> op (zonder pin wordt een plugin nooit geaccepteerd)"); exit(1); } };
     match load_plugin(path, pin) {
         Ok(_h) => { println!("plugin {}: GELDIG (absoluut, gecanoniseerd, geen symlink, SHA-256 komt overeen met de pin)", path); exit(0); }
-        Err(e) => { eprintln!("jinx plugin-verify: geweigerd: {}", e); exit(1); }
+        Err(e) => { eprintln!("jnx plugin-verify: geweigerd: {}", e); exit(1); }
     }
 }

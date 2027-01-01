@@ -371,17 +371,17 @@ fn ed_message(manifest: &[u8; 32]) -> Vec<u8> { let mut m = SIG_DOMAIN.to_vec();
 
 fn load_key(key_file: Option<&str>, required: bool) -> Option<Vec<u8>> {
     let raw: Option<Vec<u8>> = if let Some(p) = key_file {
-        match std::fs::read(p) { Ok(b) => Some(b), Err(e) => { eprintln!("jinx: kan sleutelbestand {} niet lezen: {}", p, e); exit(2); } }
+        match std::fs::read(p) { Ok(b) => Some(b), Err(e) => { eprintln!("jnx: kan sleutelbestand {} niet lezen: {}", p, e); exit(2); } }
     } else {
         std::env::var("JNX_SIGNING_KEY").ok().map(|s| s.into_bytes())
     };
     match raw {
         Some(mut k) => {
             while matches!(k.last(), Some(b'\n') | Some(b'\r')) { k.pop(); }
-            if k.len() < 16 { eprintln!("jinx: sleutel is te kort (minimaal 16 bytes vereist)"); exit(1); }
+            if k.len() < 16 { eprintln!("jnx: sleutel is te kort (minimaal 16 bytes vereist)"); exit(1); }
             Some(k)
         }
-        None => { if required { eprintln!("jinx: geen sleutel: geef --key-file <pad> of zet JNX_SIGNING_KEY"); exit(1); } None }
+        None => { if required { eprintln!("jnx: geen sleutel: geef --key-file <pad> of zet JNX_SIGNING_KEY"); exit(1); } None }
     }
 }
 
@@ -485,7 +485,7 @@ fn rewrite(c: &mut Container, sig_len: Option<u64>) -> Result<String, String> {
         flags |= FLAG_SIGNED;
     }
     let total = pos;
-    let tmp = format!("{}.jinx-tmp-{}", c.path, std::process::id());
+    let tmp = format!("{}.jnx-tmp-{}", c.path, std::process::id());
     let _ = std::fs::remove_file(&tmp);
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -558,7 +558,7 @@ fn sidecar_text(data: &[u8], key: Option<&[u8]>) -> String {
 }
 
 fn read_small(path: &str) -> Vec<u8> {
-    match std::fs::read(path) { Ok(b) => b, Err(e) => { eprintln!("jinx: kan {} niet lezen: {}", path, e); exit(2); } }
+    match std::fs::read(path) { Ok(b) => b, Err(e) => { eprintln!("jnx: kan {} niet lezen: {}", path, e); exit(2); } }
 }
 
 fn write_streaming_container(out_path: &str, inputs: &[(u32, &str, u64)], key: Option<&[u8]>) -> Result<u64, String> {
@@ -669,7 +669,7 @@ fn write_streaming_container(out_path: &str, inputs: &[(u32, &str, u64)], key: O
     Ok(cur)
 }
 
-/// jinx pack <bron.jnx> -o <uit.jnx> [--weights <bin>] [--gguf <model.gguf>] [--profile <profiel>] [--key-file <pad>] [--force]
+/// jnx pack <bron.jnx> -o <uit.jnx> [--weights <bin>] [--gguf <model.gguf>] [--profile <profiel>] [--key-file <pad>] [--force]
 pub fn cmd_pack(args: &[String]) -> ! {
     let mut pos: Vec<&str> = Vec::new();
     let mut out: Option<&str> = None;
@@ -682,7 +682,7 @@ pub fn cmd_pack(args: &[String]) -> ! {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        let slot = |i: &mut usize| -> &str { *i += 1; match args.get(*i) { Some(v) => v.as_str(), None => { eprintln!("jinx pack: waarde ontbreekt na {}", a); exit(2); } } };
+        let slot = |i: &mut usize| -> &str { *i += 1; match args.get(*i) { Some(v) => v.as_str(), None => { eprintln!("jnx pack: waarde ontbreekt na {}", a); exit(2); } } };
         match a {
             "-o" => out = Some(slot(&mut i)),
             "--weights" => weights = Some(slot(&mut i)),
@@ -691,36 +691,36 @@ pub fn cmd_pack(args: &[String]) -> ! {
             "--key-file" => { key_file = Some(slot(&mut i)); sign = true; }
             "--sign" => sign = true,
             "--force" => force = true,
-            _ if a.starts_with('-') => { eprintln!("jinx pack: onbekende optie {}", a); exit(2); }
+            _ if a.starts_with('-') => { eprintln!("jnx pack: onbekende optie {}", a); exit(2); }
             _ => pos.push(a),
         }
         i += 1;
     }
-    if pos.len() != 1 || out.is_none() { eprintln!("gebruik: jinx pack <bron.jnx> -o <uit.jnx> [--weights <bin>] [--gguf <model.gguf>] [--profile <bestand>] [--sign] [--key-file <pad>] [--force]"); exit(2); }
+    if pos.len() != 1 || out.is_none() { eprintln!("gebruik: jnx pack <bron.jnx> -o <uit.jnx> [--weights <bin>] [--gguf <model.gguf>] [--profile <bestand>] [--sign] [--key-file <pad>] [--force]"); exit(2); }
     let o = out.unwrap_or("");
-    if let Err(e) = crate::validate_output_path(o, force) { eprintln!("jinx pack: {}", e); exit(1); }
+    if let Err(e) = crate::validate_output_path(o, force) { eprintln!("jnx pack: {}", e); exit(1); }
 
     // Valideer bronbestand (<= 16 MiB, geen NUL, geldige UTF-8)
-    let src_meta = match std::fs::metadata(pos[0]) { Ok(m) => m, Err(e) => { eprintln!("jinx pack: kan {} niet lezen: {}", pos[0], e); exit(2); } };
-    if src_meta.len() > crate::MAX_SOURCE_BYTES { eprintln!("jinx pack: {}: bron is groter dan de 16 MB-limiet", pos[0]); exit(1); }
+    let src_meta = match std::fs::metadata(pos[0]) { Ok(m) => m, Err(e) => { eprintln!("jnx pack: kan {} niet lezen: {}", pos[0], e); exit(2); } };
+    if src_meta.len() > crate::MAX_SOURCE_BYTES { eprintln!("jnx pack: {}: bron is groter dan de 16 MB-limiet", pos[0]); exit(1); }
     let src = read_small(pos[0]);
-    if src.contains(&0) { eprintln!("jinx pack: {}: bron bevat een NUL-byte", pos[0]); exit(1); }
-    if std::str::from_utf8(&src).is_err() { eprintln!("jinx pack: {}: bron is geen geldige UTF-8", pos[0]); exit(1); }
+    if src.contains(&0) { eprintln!("jnx pack: {}: bron bevat een NUL-byte", pos[0]); exit(1); }
+    if std::str::from_utf8(&src).is_err() { eprintln!("jnx pack: {}: bron is geen geldige UTF-8", pos[0]); exit(1); }
     let mut inputs: Vec<(u32, &str, u64)> = vec![(SEC_SOURCE, pos[0], src.len() as u64)];
     drop(src);
 
     if let Some(w) = weights {
-        let sz = match std::fs::metadata(w) { Ok(m) => m.len(), Err(e) => { eprintln!("jinx pack: kan {} niet lezen: {}", w, e); exit(2); } };
+        let sz = match std::fs::metadata(w) { Ok(m) => m.len(), Err(e) => { eprintln!("jnx pack: kan {} niet lezen: {}", w, e); exit(2); } };
         inputs.push((SEC_WEIGHTS, w, sz));
     }
     if let Some(g) = gguf {
-        let mut gf = match File::open(g) { Ok(f) => f, Err(e) => { eprintln!("jinx pack: kan {} niet lezen: {}", g, e); exit(2); } };
-        let sz = match gf.metadata() { Ok(m) => m.len(), Err(e) => { eprintln!("jinx pack: kan {} niet lezen: {}", g, e); exit(2); } };
-        if let Err(e) = validate_gguf_stream(&mut gf, 0, sz) { eprintln!("jinx pack: {}: {}", g, e); exit(1); }
+        let mut gf = match File::open(g) { Ok(f) => f, Err(e) => { eprintln!("jnx pack: kan {} niet lezen: {}", g, e); exit(2); } };
+        let sz = match gf.metadata() { Ok(m) => m.len(), Err(e) => { eprintln!("jnx pack: kan {} niet lezen: {}", g, e); exit(2); } };
+        if let Err(e) = validate_gguf_stream(&mut gf, 0, sz) { eprintln!("jnx pack: {}: {}", g, e); exit(1); }
         inputs.push((SEC_GGUF, g, sz));
     }
     if let Some(p) = profile {
-        let sz = match std::fs::metadata(p) { Ok(m) => m.len(), Err(e) => { eprintln!("jinx pack: kan {} niet lezen: {}", p, e); exit(2); } };
+        let sz = match std::fs::metadata(p) { Ok(m) => m.len(), Err(e) => { eprintln!("jnx pack: kan {} niet lezen: {}", p, e); exit(2); } };
         inputs.push((SEC_PROFILE, p, sz));
     }
     let key = if sign { load_key(key_file, true) } else { None };
@@ -729,11 +729,11 @@ pub fn cmd_pack(args: &[String]) -> ! {
             println!("{}: container geschreven ({} bytes, {})", o, total, if key.is_some() { "met HMAC-SHA256-handtekening" } else { "zonder handtekening" });
             exit(0)
         }
-        Err(e) => { let _ = std::fs::remove_file(o); eprintln!("jinx pack: {}", e); exit(2); }
+        Err(e) => { let _ = std::fs::remove_file(o); eprintln!("jnx pack: {}", e); exit(2); }
     }
 }
 
-/// jinx sign <bestand> [--key-file <pad>] [--checksum-only] [--ed25519 <privesleutel>]
+/// jnx sign <bestand> [--key-file <pad>] [--checksum-only] [--ed25519 <privesleutel>]
 pub fn cmd_sign(args: &[String]) -> ! {
     let mut file: Option<&str> = None;
     let mut key_file: Option<&str> = None;
@@ -743,55 +743,55 @@ pub fn cmd_sign(args: &[String]) -> ! {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--key-file" => { i += 1; key_file = args.get(i).map(|s| s.as_str()); if key_file.is_none() { eprintln!("jinx sign: pad ontbreekt na --key-file"); exit(2); } }
-            "--ed25519" => { i += 1; ed_key = args.get(i).map(|s| s.as_str()); if ed_key.is_none() { eprintln!("jinx sign: pad ontbreekt na --ed25519"); exit(2); } }
+            "--key-file" => { i += 1; key_file = args.get(i).map(|s| s.as_str()); if key_file.is_none() { eprintln!("jnx sign: pad ontbreekt na --key-file"); exit(2); } }
+            "--ed25519" => { i += 1; ed_key = args.get(i).map(|s| s.as_str()); if ed_key.is_none() { eprintln!("jnx sign: pad ontbreekt na --ed25519"); exit(2); } }
             "--checksum-only" => checksum_only = true,
             "--force" => force = true,
-            a if a.starts_with('-') => { eprintln!("jinx sign: onbekende optie {}", a); exit(2); }
-            a => { if file.is_some() { eprintln!("jinx sign: te veel bestanden"); exit(2); } file = Some(a); }
+            a if a.starts_with('-') => { eprintln!("jnx sign: onbekende optie {}", a); exit(2); }
+            a => { if file.is_some() { eprintln!("jnx sign: te veel bestanden"); exit(2); } file = Some(a); }
         }
         i += 1;
     }
-    let file = match file { Some(f) => f, None => { eprintln!("gebruik: jinx sign <bestand.jnx> [--key-file <pad>] [--checksum-only] [--ed25519 <privesleutel>]"); exit(2); } };
-    if ed_key.is_some() && (key_file.is_some() || checksum_only) { eprintln!("jinx sign: --ed25519 kan niet samen met --key-file of --checksum-only"); exit(2); }
+    let file = match file { Some(f) => f, None => { eprintln!("gebruik: jnx sign <bestand.jnx> [--key-file <pad>] [--checksum-only] [--ed25519 <privesleutel>]"); exit(2); } };
+    if ed_key.is_some() && (key_file.is_some() || checksum_only) { eprintln!("jnx sign: --ed25519 kan niet samen met --key-file of --checksum-only"); exit(2); }
     if file_is_container(file) {
-        let mut c = match open_container(file) { Ok(c) => c, Err(e) => { eprintln!("jinx sign: {}: {}", file, e); exit(1); } };
+        let mut c = match open_container(file) { Ok(c) => c, Err(e) => { eprintln!("jnx sign: {}: {}", file, e); exit(1); } };
         if let Some(kp) = ed_key {
-            let seed = match read_key32(kp, "Ed25519-privesleutel") { Ok(k) => k, Err(e) => { eprintln!("jinx sign: {}", e); exit(1); } };
-            let tmp = match rewrite(&mut c, Some(ED_SIG_SIZE)) { Ok(t) => t, Err(e) => { eprintln!("jinx sign: {}", e); exit(2); } };
+            let seed = match read_key32(kp, "Ed25519-privesleutel") { Ok(k) => k, Err(e) => { eprintln!("jnx sign: {}", e); exit(1); } };
+            let tmp = match rewrite(&mut c, Some(ED_SIG_SIZE)) { Ok(t) => t, Err(e) => { eprintln!("jnx sign: {}", e); exit(2); } };
             drop(c);
-            let mut nc = match read_layout(&tmp) { Ok(v) => v, Err(e) => { let _ = std::fs::remove_file(&tmp); eprintln!("jinx sign: {}", e); exit(2); } };
-            let m = match manifest_digest(&mut nc) { Ok(d) => d, Err(e) => { let _ = std::fs::remove_file(&tmp); eprintln!("jinx sign: {}", e); exit(2); } };
+            let mut nc = match read_layout(&tmp) { Ok(v) => v, Err(e) => { let _ = std::fs::remove_file(&tmp); eprintln!("jnx sign: {}", e); exit(2); } };
+            let m = match manifest_digest(&mut nc) { Ok(d) => d, Err(e) => { let _ = std::fs::remove_file(&tmp); eprintln!("jnx sign: {}", e); exit(2); } };
             drop(nc);
             let pk = crate::ed25519::public_key(&seed);
             let sg = crate::ed25519::sign(&seed, &ed_message(&m));
             let mut sb = vec![SIG_ALG_ED25519];
             sb.extend_from_slice(&pk);
             sb.extend_from_slice(&sg);
-            if let Err(e) = finish_rewrite(&tmp, file, Some(&sb)) { eprintln!("jinx sign: {}", e); exit(2); }
+            if let Err(e) = finish_rewrite(&tmp, file, Some(&sb)) { eprintln!("jnx sign: {}", e); exit(2); }
             println!("{}: container ondertekend (SHA-256 + Ed25519, publieke sleutel {})", file, hex(&pk));
             exit(0)
         }
         let key = if checksum_only { None } else { load_key(key_file, false) };
-        let tmp = match rewrite(&mut c, key.as_ref().map(|_| 32u64)) { Ok(t) => t, Err(e) => { eprintln!("jinx sign: {}", e); exit(2); } };
+        let tmp = match rewrite(&mut c, key.as_ref().map(|_| 32u64)) { Ok(t) => t, Err(e) => { eprintln!("jnx sign: {}", e); exit(2); } };
         drop(c);
         let mut sb: Option<Vec<u8>> = None;
         if let Some(k) = &key {
-            let mut nc = match read_layout(&tmp) { Ok(v) => v, Err(e) => { let _ = std::fs::remove_file(&tmp); eprintln!("jinx sign: {}", e); exit(2); } };
+            let mut nc = match read_layout(&tmp) { Ok(v) => v, Err(e) => { let _ = std::fs::remove_file(&tmp); eprintln!("jnx sign: {}", e); exit(2); } };
             let z = zero_ranges(&nc.secs, true);
-            let mac = match stream_hmac(&mut nc.file, nc.len, &z, k) { Ok(m) => m, Err(e) => { let _ = std::fs::remove_file(&tmp); eprintln!("jinx sign: {}", e); exit(2); } };
+            let mac = match stream_hmac(&mut nc.file, nc.len, &z, k) { Ok(m) => m, Err(e) => { let _ = std::fs::remove_file(&tmp); eprintln!("jnx sign: {}", e); exit(2); } };
             sb = Some(mac.to_vec());
         }
-        if let Err(e) = finish_rewrite(&tmp, file, sb.as_deref()) { eprintln!("jinx sign: {}", e); exit(2); }
+        if let Err(e) = finish_rewrite(&tmp, file, sb.as_deref()) { eprintln!("jnx sign: {}", e); exit(2); }
         println!("{}: container ondertekend ({})", file, if key.is_some() { "SHA-256 + HMAC-SHA256" } else { "alleen SHA-256 checksum" });
         exit(0)
     }
-    if ed_key.is_some() { eprintln!("jinx sign: --ed25519 werkt alleen op een single-file JNX-container (maak die eerst met 'jinx pack')"); exit(2); }
+    if ed_key.is_some() { eprintln!("jnx sign: --ed25519 werkt alleen op een single-file JNX-container (maak die eerst met 'jnx pack')"); exit(2); }
     let data = read_small(file);
     let key = if checksum_only { None } else { load_key(key_file, false) };
     let sp = sidecar_path(file);
-    if let Err(e) = crate::validate_output_path(&sp, force) { eprintln!("jinx sign: {}", e); exit(1); }
-    if let Err(e) = std::fs::write(&sp, sidecar_text(&data, key.as_deref())) { eprintln!("jinx sign: kan {} niet schrijven: {}", sp, e); exit(2); }
+    if let Err(e) = crate::validate_output_path(&sp, force) { eprintln!("jnx sign: {}", e); exit(1); }
+    if let Err(e) = std::fs::write(&sp, sidecar_text(&data, key.as_deref())) { eprintln!("jnx sign: kan {} niet schrijven: {}", sp, e); exit(2); }
     println!("{}: geschreven ({})", sp, if key.is_some() { "SHA-256 + HMAC-SHA256" } else { "alleen SHA-256 checksum" });
     exit(0)
 }
@@ -832,7 +832,7 @@ pub fn check_signature(c: &mut Container, key: Option<&[u8]>, pubkey: Option<&[u
     }
 }
 
-/// jinx verify <bestand> [--key-file <pad>] [--require-signature] [--pubkey <publieke sleutel>]
+/// jnx verify <bestand> [--key-file <pad>] [--require-signature] [--pubkey <publieke sleutel>]
 pub fn cmd_verify(args: &[String]) -> ! {
     let mut file: Option<&str> = None;
     let mut key_file: Option<&str> = None;
@@ -842,17 +842,17 @@ pub fn cmd_verify(args: &[String]) -> ! {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--key-file" => { i += 1; key_file = args.get(i).map(|s| s.as_str()); if key_file.is_none() { eprintln!("jinx verify: pad ontbreekt na --key-file"); exit(2); } }
-            "--pubkey" => { i += 1; pubkey_file = args.get(i).map(|s| s.as_str()); if pubkey_file.is_none() { eprintln!("jinx verify: pad ontbreekt na --pubkey"); exit(2); } }
+            "--key-file" => { i += 1; key_file = args.get(i).map(|s| s.as_str()); if key_file.is_none() { eprintln!("jnx verify: pad ontbreekt na --key-file"); exit(2); } }
+            "--pubkey" => { i += 1; pubkey_file = args.get(i).map(|s| s.as_str()); if pubkey_file.is_none() { eprintln!("jnx verify: pad ontbreekt na --pubkey"); exit(2); } }
             "--require-signature" => require_sig = true,
             "--checksum-only" => checksum_only = true,
-            a if a.starts_with('-') => { eprintln!("jinx verify: onbekende optie {}", a); exit(2); }
-            a => { if file.is_some() { eprintln!("jinx verify: te veel bestanden"); exit(2); } file = Some(a); }
+            a if a.starts_with('-') => { eprintln!("jnx verify: onbekende optie {}", a); exit(2); }
+            a => { if file.is_some() { eprintln!("jnx verify: te veel bestanden"); exit(2); } file = Some(a); }
         }
         i += 1;
     }
-    let file = match file { Some(f) => f, None => { eprintln!("gebruik: jinx verify <bestand.jnx> [--key-file <pad>] [--pubkey <publieke sleutel>] [--require-signature]"); exit(2); } };
-    let pubkey = pubkey_file.map(|p| match read_key32(p, "Ed25519-publieke sleutel") { Ok(k) => k, Err(e) => { eprintln!("jinx verify: {}", e); exit(1); } });
+    let file = match file { Some(f) => f, None => { eprintln!("gebruik: jnx verify <bestand.jnx> [--key-file <pad>] [--pubkey <publieke sleutel>] [--require-signature]"); exit(2); } };
+    let pubkey = pubkey_file.map(|p| match read_key32(p, "Ed25519-publieke sleutel") { Ok(k) => k, Err(e) => { eprintln!("jnx verify: {}", e); exit(1); } });
     if file_is_container(file) {
         let mut c = match open_container(file) { Ok(c) => c, Err(e) => { println!("{}: ONGELDIG: {}", file, e); exit(1); } };
         let key = if key_file.is_some() { load_key(key_file, true) } else if pubkey.is_none() { load_key(None, false) } else { None };
@@ -899,9 +899,9 @@ pub fn cmd_verify(args: &[String]) -> ! {
     exit(0)
 }
 
-/// jinx unpack <container.jnx> --list
+/// jnx unpack <container.jnx> --list
 pub fn cmd_unpack(args: &[String]) -> ! {
-    let file = match args.first() { Some(f) => f.as_str(), None => { eprintln!("gebruik: jinx unpack <container.jnx> --list"); exit(2); } };
+    let file = match args.first() { Some(f) => f.as_str(), None => { eprintln!("gebruik: jnx unpack <container.jnx> --list"); exit(2); } };
     match open_container(file) {
         Ok(c) => {
             println!("container {} versie {}.{} flags 0x{:x}", file, c.major, c.minor, c.flags);
@@ -922,36 +922,36 @@ fn write_private(path: &str, data: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
-/// jinx keygen <pad>: schrijft een nieuwe Ed25519-privesleutel (32 bytes, 0600 op Unix) en <pad>.pub.
+/// jnx keygen <pad>: schrijft een nieuwe Ed25519-privesleutel (32 bytes, 0600 op Unix) en <pad>.pub.
 pub fn cmd_keygen(args: &[String]) -> ! {
-    if args.len() != 1 || args[0].starts_with('-') { eprintln!("gebruik: jinx keygen <pad>"); exit(2); }
+    if args.len() != 1 || args[0].starts_with('-') { eprintln!("gebruik: jnx keygen <pad>"); exit(2); }
     let path = &args[0];
     let pubp = format!("{}.pub", path);
-    if std::path::Path::new(path).symlink_metadata().is_ok() || std::path::Path::new(&pubp).symlink_metadata().is_ok() { eprintln!("jinx keygen: {} of {} bestaat al; weiger te overschrijven", path, pubp); exit(1); }
+    if std::path::Path::new(path).symlink_metadata().is_ok() || std::path::Path::new(&pubp).symlink_metadata().is_ok() { eprintln!("jnx keygen: {} of {} bestaat al; weiger te overschrijven", path, pubp); exit(1); }
     let mut seed = [0u8; 32];
     #[cfg(unix)]
     {
-        if let Err(e) = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)) { eprintln!("jinx keygen: kan geen toeval uit /dev/urandom lezen: {}", e); exit(2); }
+        if let Err(e) = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)) { eprintln!("jnx keygen: kan geen toeval uit /dev/urandom lezen: {}", e); exit(2); }
     }
     #[cfg(windows)]
     {
         #[link(name = "bcrypt")]
         extern "system" { fn BCryptGenRandom(alg: *mut core::ffi::c_void, buf: *mut u8, len: u32, flags: u32) -> i32; }
         let st = unsafe { BCryptGenRandom(std::ptr::null_mut(), seed.as_mut_ptr(), 32, 2) };
-        if st != 0 { eprintln!("jinx keygen: BCryptGenRandom mislukt ({})", st); exit(2); }
+        if st != 0 { eprintln!("jnx keygen: BCryptGenRandom mislukt ({})", st); exit(2); }
     }
     #[cfg(not(any(unix, windows)))]
-    { eprintln!("jinx keygen: geen veilige toevalsbron op dit platform"); exit(2); }
+    { eprintln!("jnx keygen: geen veilige toevalsbron op dit platform"); exit(2); }
     let pk = crate::ed25519::public_key(&seed);
-    if let Err(e) = write_private(path, &seed) { eprintln!("jinx keygen: kan {} niet schrijven: {}", path, e); exit(2); }
-    if let Err(e) = std::fs::write(&pubp, pk) { let _ = std::fs::remove_file(path); eprintln!("jinx keygen: kan {} niet schrijven: {}", pubp, e); exit(2); }
+    if let Err(e) = write_private(path, &seed) { eprintln!("jnx keygen: kan {} niet schrijven: {}", path, e); exit(2); }
+    if let Err(e) = std::fs::write(&pubp, pk) { let _ = std::fs::remove_file(path); eprintln!("jnx keygen: kan {} niet schrijven: {}", pubp, e); exit(2); }
     println!("{}: Ed25519-privesleutel geschreven (0600 op Unix); publieke sleutel {} in {}", path, hex(&pk), pubp);
     exit(0)
 }
 
 pub enum RunSource { Ok(Vec<u8>, String), Refused(String), Invalid(String) }
 
-/// Leest de bron uit een container voor jinx run: integriteit, verplichte handtekeningcontrole,
+/// Leest de bron uit een container voor jnx run: integriteit, verplichte handtekeningcontrole,
 /// bronlimiet en NUL-controle.
 pub fn source_for_run(path: &str, allow_unsigned: bool, key_file: Option<&str>, pubkey_file: Option<&str>, max_source: u64) -> RunSource {
     let mut c = match open_container(path) { Ok(c) => c, Err(e) => return RunSource::Invalid(e) };
@@ -1076,8 +1076,8 @@ mod fuzz_tests {
     fn fuzz_gguf_and_container_5500_cases() -> Result<(), Box<dyn std::error::Error>> {
         let mut rng = Rng(0x4A4E_5852_5553_5431);
         let pid = std::process::id();
-        let gguf_path = format!("/tmp/jinx_rfuzz_gguf_{}.bin", pid);
-        let cont_path = format!("/tmp/jinx_rfuzz_cont_{}.jnx", pid);
+        let gguf_path = format!("/tmp/jnx_rfuzz_gguf_{}.bin", pid);
+        let cont_path = format!("/tmp/jnx_rfuzz_cont_{}.jnx", pid);
 
         let seed_gguf = make_valid_gguf();
         {

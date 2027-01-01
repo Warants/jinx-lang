@@ -117,7 +117,7 @@ pub enum ExprKind {
     Unsafe(Block),
 }
 
-// ---------- AST pretty printer (jinx ast) ----------
+// ---------- AST pretty printer (jnx ast) ----------
 pub fn print_module(m: &Module) -> String {
     let mut p = Printer { out: String::new() };
     p.line(0, &format!("Module {}", m.name.as_deref().unwrap_or("<anon>")));

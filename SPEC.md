@@ -1,6 +1,6 @@
-# Jinx Language Specification — Phase 0 (v0.1 Draft)
+# JNX Language Specification — Phase 0 (v0.1 Draft)
 
-- **Name:** Jinx
+- **Name:** JNX
 - **Extension:** `.jnx`
 - **Goal:** One uniform AI and systems language that replaces the split stack (**Python + C++ + CUDA/Metal + Rust**) with one compilable language without a GC, without borrow-checker friction and without FFI glue.
 
@@ -31,7 +31,7 @@
 - Other: `bool`, `str` (UTF-8 slice), `bytes`
 
 ### Tensors & Symbolic dimensions
-```jinx
+```jnx
 dim B, S, D, H
 let x: tensor<f16>[B, S, D] = ...
 ```
@@ -47,7 +47,7 @@ let x: tensor<f16>[B, S, D] = ...
 - `kernel fn name<...>(...)` — direct parallel kernel with `grid_id()`, `block_id()`, `thread_id()` and `shared` memory.
 
 ### Memory: `region` & `mut`
-```jinx
+```jnx
 region scratch(64.MB, @gpu) {
     let mut buf = scratch.alloc<f16>[B, H]
     ...
@@ -56,7 +56,7 @@ region scratch(64.MB, @gpu) {
 
 ### Error handling
 No exceptions. Errors are typed values, with `?` for short propagation:
-```jinx
+```jnx
 fn load_weights(path: str) -> result<Weights, IoError>
 ```
 
@@ -67,8 +67,8 @@ fn load_weights(path: str) -> result<Weights, IoError>
 ```text
 .jnx source code
    ↓  Phase 1: Lexer + Parser + AST + Type/Shape checker
-Typed Jinx AST (shape-, precision- & region-safe)
-   ↓  Phase 2: Jinx Unified IR (JIR) — kernel fusion, layout optimization, region planning
+Typed JNX AST (shape-, precision- & region-safe)
+   ↓  Phase 2: JNX Unified IR (JIR) — kernel fusion, layout optimization, region planning
    ├── CPU backend   → C11 / LLVM (x86_64 AVX2/AVX-512, ARM64 NEON/AMX)
    ├── Apple backend → Metal Shading Language (.metal) + Host dispatch (M2 Max)
    └── GPU backend   → CUDA PTX / Vulkan SPIR-V (RTX 3060 etc.)
@@ -88,7 +88,7 @@ All examples are in `examples/` and together form the acceptance test for the Ph
 
 ---
 
-## 5. Phase 1 — Hardening (implemented in the `jinx` compiler)
+## 5. Phase 1 — Hardening (implemented in the `jnx` compiler)
 
 ### 5.1 Regions
 - Every binding has a lexical `scope_depth`; every value that comes from a region (`r.alloc`, `r.zeros`, `r.ones`, `r.empty`, `r.format`) carries `origin_region_name` + `origin_region_depth`, even if it is inside a struct literal.
@@ -110,7 +110,7 @@ All examples are in `examples/` and together form the acceptance test for the Ph
 - Scalar types are checked strictly (`let`, operators, comparisons, arguments, returns). Integer literals fit every integer type, float literals fit every float type; otherwise an explicit `as` cast is required.
 - A `result<T, E>` that is discarded as a standalone expression statement is a compile error (must-use). This also applies to a result as an element of an array literal, as an operand of a unary or binary operator, or as the receiver of a method.
 - A `let` binding of a `result` that is never read, unpacked with `?` or returned before it goes out of scope (or is shadowed) is a compile error.
-- A function with a return type must end with a `return` on every path (definite return). An `if` without `else`, an `if`/`else` in which one branch does not return, a `for` loop (which may run zero times) or a trailing expression without `return` does not count as a return. Jinx has no implicit tail return.
+- A function with a return type must end with a `return` on every path (definite return). An `if` without `else`, an `if`/`else` in which one branch does not return, a `for` loop (which may run zero times) or a trailing expression without `return` does not count as a return. JNX has no implicit tail return.
 - Calling an `extern "C"` function outside `unsafe { ... }` is a compile error.
 
 ### 5.4 Kernel contract
@@ -122,10 +122,10 @@ All examples are in `examples/` and together form the acceptance test for the Ph
 
 ### 5.5 CLI
 ```
-jinx check <file.jnx>   lex, parse, static checks
-jinx ast   <file.jnx>   show AST
-jinx ir    <file.jnx>   show JIR (after check): DeviceTransfer, RegionEnter/RegionExit, FusedKernel
-jinx run   <file.jnx>   check → JIR → C11 → cc -std=c11 -O2 → execute
+jnx check <file.jnx>   lex, parse, static checks
+jnx ast   <file.jnx>   show AST
+jnx ir    <file.jnx>   show JIR (after check): DeviceTransfer, RegionEnter/RegionExit, FusedKernel
+jnx run   <file.jnx>   check → JIR → C11 → cc -std=c11 -O2 → execute
 ```
 The v0.1 C backend emulates `@gpu` tensors in host memory; `DeviceTransfer` is only a device tag there.
 
@@ -148,7 +148,7 @@ The v0.1 C backend emulates `@gpu` tensors in host memory; `DeviceTransfer` is o
 
 ## 6. Single-file `.jnx` container format (JNXC v1.0) — "MP3/MP4 for AI"
 
-This specification describes exactly the format implemented in `src/container.rs` (compiler: `jinx pack`, `jinx sign`, `jinx verify`, `jinx unpack`) and in `runtime/jx_gguf.c` (`jx_jnxc_write_file`, `jx_jnxc_find_section`). Textual `.jnx` source files remain plain UTF-8 text; a container is recognized by its magic bytes.
+This specification describes exactly the format implemented in `src/container.rs` (compiler: `jnx pack`, `jnx sign`, `jnx verify`, `jnx unpack`) and in `runtime/jx_gguf.c` (`jx_jnxc_write_file`, `jx_jnxc_find_section`). Textual `.jnx` source files remain plain UTF-8 text; a container is recognized by its magic bytes.
 
 ### 6.1 Magic bytes
 
@@ -194,15 +194,15 @@ Validation rules (both implementations): every section lies after the header and
 
 ### 6.4 Embedded model storage
 
-- Compact storage uses the same encodings as the Jinx runtime: `f16` (IEEE binary16, 2 bytes), `bf16` (2 bytes), `fp8` (OCP E4M3, 1 byte), plus GGUF types F32 (0), F16 (1), Q8_0 (8), BF16 (30) and F8_E4M3 (43).
+- Compact storage uses the same encodings as the JNX runtime: `f16` (IEEE binary16, 2 bytes), `bf16` (2 bytes), `fp8` (OCP E4M3, 1 byte), plus GGUF types F32 (0), F16 (1), Q8_0 (8), BF16 (30) and F8_E4M3 (43).
 - The GGUF payload remains a fully valid GGUF v3 file and can also be used on its own.
 - The embedded approach compiles the same compact weights as a byte array into one binary (`benchmarks/gguf/embedded_mlp.jnx` / `mlp_embedded`), without an external model file.
 
 ### 6.5 Checksum and signature
 
-- **Checksum:** SHA-256 (FIPS 180-4) over the whole file with the `sha256` field (offset 32..64) set to zero. It is checked on every `jinx verify` and every container read, with a constant-time comparison.
+- **Checksum:** SHA-256 (FIPS 180-4) over the whole file with the `sha256` field (offset 32..64) set to zero. It is checked on every `jnx verify` and every container read, with a constant-time comparison.
 - **Signature (optional):** section 5 contains HMAC-SHA256 over the whole file, with both the `sha256` field and the 32 signature bytes themselves set to zero. The key comes exclusively from `--key-file <path>` or the environment variable `JNX_SIGNING_KEY`, must be at least 16 bytes and is never stored in code or in a file. In addition, Ed25519 (RFC 8032) is implemented in pure Rust std (`src/ed25519.rs`, checked against RFC 8032 test vectors 1, 2 and 3). An Ed25519 signature section is 97 bytes: algorithm ID 2, 32 bytes public key and 64 bytes signature; what is signed is `"JNXC-SIG-v1\0" || sha256(manifest)`, where the manifest is the file with the checksum field and signature bytes set to zero. A 32-byte section remains the backward-compatible HMAC-SHA256 (algorithm 1); a 33-byte section starting with byte 1 is HMAC-SHA256 with an explicit algorithm ID. Reading and verification are streamed in blocks of 64 KiB.
-- **Textual `.jnx` source:** `jinx sign <source.jnx>` writes a sidecar `<source.jnx>.jxsig` with the lines `JNXSIG1`, `sha256 <hex>` and optionally `hmac-sha256 <hex>`.
+- **Textual `.jnx` source:** `jnx sign <source.jnx>` writes a sidecar `<source.jnx>.jxsig` with the lines `JNXSIG1`, `sha256 <hex>` and optionally `hmac-sha256 <hex>`.
 
 ### 6.6 Versioning
 
@@ -213,21 +213,21 @@ Validation rules (both implementations): every section lies after the header and
 ### 6.7 CLI
 
 ```
-jinx pack <source.jnx> -o <out.jnx> [--weights <bin>] [--gguf <model.gguf>] [--profile <file>] [--sign] [--key-file <path>]
-jinx sign <file.jnx> [--key-file <path>] [--checksum-only]
-jinx verify <file.jnx> [--key-file <path>] [--require-signature]
-jinx unpack <container.jnx> --list
-jinx keygen <path>                       (Ed25519 private key, 0600 on Unix, plus <path>.pub)
-jinx sign <container.jnx> --ed25519 <private key>
-jinx verify <container.jnx> --pubkey <public key> [--require-signature]
-jinx run <container.jnx> [--pubkey <pub> | --key-file <key> | --allow-unsigned] [--timeout <sec>] [--max-mem-mb <MiB>]
+jnx pack <source.jnx> -o <out.jnx> [--weights <bin>] [--gguf <model.gguf>] [--profile <file>] [--sign] [--key-file <path>]
+jnx sign <file.jnx> [--key-file <path>] [--checksum-only]
+jnx verify <file.jnx> [--key-file <path>] [--require-signature]
+jnx unpack <container.jnx> --list
+jnx keygen <path>                       (Ed25519 private key, 0600 on Unix, plus <path>.pub)
+jnx sign <container.jnx> --ed25519 <private key>
+jnx verify <container.jnx> --pubkey <public key> [--require-signature]
+jnx run <container.jnx> [--pubkey <pub> | --key-file <key> | --allow-unsigned] [--timeout <sec>] [--max-mem-mb <MiB>]
 ```
 
-`jinx run` on a container first checks the SHA-256, then requires the signature (unsigned or unverifiable only with `--allow-unsigned`), then the source section (at most 16 MB, no NUL). `extern "C"` remains disabled by default. The executed program gets a default time limit of 30 s (`--timeout 0` disables it), a memory limit of 16 GiB (`--max-mem-mb`, not with `--debug` because of ASan), at most 256 open files and at most 1 GiB per written file; on Unix it runs in its own process group, which is stopped completely on timeout, on Linux with `PR_SET_NO_NEW_PRIVS`, and on Windows in a Job Object with `KILL_ON_JOB_CLOSE`. On Linux the memory limit is the kernel address-space cap `RLIMIT_AS`. macOS does not enforce `RLIMIT_AS` (Apple Silicon rejects lowering it, and older macOS accepts the call without applying it) and also does not enforce `RLIMIT_DATA`. On macOS, `jinx run` still tries those limits, then samples the process `phys_footprint` and stops the process group when it exceeds `--max-mem-mb`. That check is sampled, so a spike between polls can briefly overshoot, and it measures resident footprint rather than reserved address space. CPU time, open-file count, written-file size, the process group, and the wall-clock timeout are still applied on macOS.
+`jnx run` on a container first checks the SHA-256, then requires the signature (unsigned or unverifiable only with `--allow-unsigned`), then the source section (at most 16 MB, no NUL). `extern "C"` remains disabled by default. The executed program gets a default time limit of 30 s (`--timeout 0` disables it), a memory limit of 16 GiB (`--max-mem-mb`, not with `--debug` because of ASan), at most 256 open files and at most 1 GiB per written file; on Unix it runs in its own process group, which is stopped completely on timeout, on Linux with `PR_SET_NO_NEW_PRIVS`, and on Windows in a Job Object with `KILL_ON_JOB_CLOSE`. On Linux the memory limit is the kernel address-space cap `RLIMIT_AS`. macOS does not enforce `RLIMIT_AS` (Apple Silicon rejects lowering it, and older macOS accepts the call without applying it) and also does not enforce `RLIMIT_DATA`. On macOS, `jnx run` still tries those limits, then samples the process `phys_footprint` and stops the process group when it exceeds `--max-mem-mb`. That check is sampled, so a spike between polls can briefly overshoot, and it measures resident footprint rather than reserved address space. CPU time, open-file count, written-file size, the process group, and the wall-clock timeout are still applied on macOS.
 
 ## 7. Scope: core language, compared with C++, Rust, Blood and Python
 
-JNX focuses on its core language for AI and systems programming. The built-in SQL, JSON, HTML/CSS, PHP/web, HTTP client, shell, regex and configuration functions that earlier versions added (GB-62 and GB-64) have been removed. Calling one of them is now a `jinx check` error (`unknown function`).
+JNX focuses on its core language for AI and systems programming. The built-in SQL, JSON, HTML/CSS, PHP/web, HTTP client, shell, regex and configuration functions that earlier versions added (GB-62 and GB-64) have been removed. Calling one of them is now a `jnx check` error (`unknown function`).
 
 Comparisons and positioning of JNX are made only against **C++**, **Rust**, **Blood** and **Python**. The side-by-side MLP benchmark in `benchmarks/` (`mlp_bench.jnx`, `mlp_bench.cpp`, `mlp_bench.rs`, `mlp_bench.py`) covers C++, Rust and Python; see `benchmarks/RESULTS.md`. Blood (a memory-safe systems language that compiles to native code and WebAssembly) is a comparison target, but there is no Blood version of the benchmark and no measured Blood numbers in this repository.
 
@@ -236,7 +236,7 @@ Core string operations that remain: string literals, `print`, `region.format`, c
 
 ## 9. Targets, C-ABI v1001 and CLI security (as of 28-12-2026)
 
-- **WebAssembly 1.0 target (`jinx build --target wasm <file.jnx> -o <out.wasm>`):** zero-dependency binary WASM generator (`src/codegen_wasm.rs`, header `\0asm\x01\0\0\0`) for scalar functions (`i32`, `i64`, `f32`, `f64`, `bool`), arithmetic, control flow (`if/else`, `for .. in a..b`), casts and function calls. Host constructs (`extern "C"`, `unsafe`, regions, tensors) are rejected with explicit compile errors.
+- **WebAssembly 1.0 target (`jnx build --target wasm <file.jnx> -o <out.wasm>`):** zero-dependency binary WASM generator (`src/codegen_wasm.rs`, header `\0asm\x01\0\0\0`) for scalar functions (`i32`, `i64`, `f32`, `f64`, `bool`), arithmetic, control flow (`if/else`, `for .. in a..b`), casts and function calls. Host constructs (`extern "C"`, `unsafe`, regions, tensors) are rejected with explicit compile errors.
 - **`@gpu` integration and Vulkan backend:** `src/runtime.c` links `@gpu` `matmul` and `vec_add` to `runtime/gpu/jx_gpu.h` via `--gpu-backend <cpu|vulkan>` (`-DJX_GPU_LINKED`) with automatic deterministic CPU fallback. `runtime/gpu/jx_gpu_vulkan.c` implements the same ABI without compile-time Vulkan SDK dependencies.
-- **Uniform versioned C-ABI (v1001):** `jx_buf_t` contains `abi_version = 1001` and `struct_size = sizeof(jx_buf_t)` (identical in `jinx build --shared` and `benchmarks/integration/jx_abi.h`). In library mode (`#ifdef JX_SHARED_LIB`), runtime errors are caught via thread-local `setjmp`/`longjmp` (`JX_ABI_ERR_RUNTIME = 11`, `jx_abi_last_error()`) without `abort()`. All runtime state is thread-local.
-- **Container and CLI hardening:** `jinx pack` streams in 64 KiB blocks and fully validates GGUF v3 (also during `verify`); `jinx verify` without a key on signed containers returns exit code `3` (`NIET GECONTROLEERD`, unless `--checksum-only`); output commands refuse to overwrite without `--force`, Windows-reserved device names and UNC paths; `choose_cc()` requires an absolute `$CC` path and skips relative `PATH` directories (`.`).
+- **Uniform versioned C-ABI (v1001):** `jx_buf_t` contains `abi_version = 1001` and `struct_size = sizeof(jx_buf_t)` (identical in `jnx build --shared` and `benchmarks/integration/jx_abi.h`). In library mode (`#ifdef JX_SHARED_LIB`), runtime errors are caught via thread-local `setjmp`/`longjmp` (`JX_ABI_ERR_RUNTIME = 11`, `jx_abi_last_error()`) without `abort()`. All runtime state is thread-local.
+- **Container and CLI hardening:** `jnx pack` streams in 64 KiB blocks and fully validates GGUF v3 (also during `verify`); `jnx verify` without a key on signed containers returns exit code `3` (`NIET GECONTROLEERD`, unless `--checksum-only`); output commands refuse to overwrite without `--force`, Windows-reserved device names and UNC paths; `choose_cc()` requires an absolute `$CC` path and skips relative `PATH` directories (`.`).

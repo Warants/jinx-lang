@@ -288,7 +288,7 @@ fn check_externs(m: &Module, allow_extern: bool, extern_fns: Option<&[String]>, 
             }
             for f in fns {
                 if f.name.starts_with("jx_") || f.name.starts_with("__jx_") {
-                    errors.push(Diag { span: f.span, msg: format!("extern function '{}' redeclares an internal Jinx runtime symbol (names starting with 'jx_' or '__jx_' are reserved)", f.name) });
+                    errors.push(Diag { span: f.span, msg: format!("extern function '{}' redeclares an internal JNX runtime symbol (names starting with 'jx_' or '__jx_' are reserved)", f.name) });
                 }
                 if crate::audit::is_dangerous_extern(&f.name) {
                     errors.push(Diag { span: f.span, msg: format!("dangerous extern symbol '{}' is blocked at the extern \"C\" boundary (process execution, dynamic loading, memory protection, signals or filesystem mutation)", f.name) });
