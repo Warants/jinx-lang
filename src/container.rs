@@ -1076,8 +1076,8 @@ mod fuzz_tests {
     fn fuzz_gguf_and_container_5500_cases() -> Result<(), Box<dyn std::error::Error>> {
         let mut rng = Rng(0x4A4E_5852_5553_5431);
         let pid = std::process::id();
-        let gguf_path = format!("/tmp/jnx_rfuzz_gguf_{}.bin", pid);
-        let cont_path = format!("/tmp/jnx_rfuzz_cont_{}.jnx", pid);
+        let gguf_path = std::env::temp_dir().join(format!("jnx_rfuzz_gguf_{}.bin", pid)).to_string_lossy().into_owned();
+        let cont_path = std::env::temp_dir().join(format!("jnx_rfuzz_cont_{}.jnx", pid)).to_string_lossy().into_owned();
 
         let seed_gguf = make_valid_gguf();
         {
