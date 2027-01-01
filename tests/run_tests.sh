@@ -507,6 +507,20 @@ if [ $rc -eq 124 ] && [ $((t1 - t0)) -le 10 ] && grep -q 'tijdslimiet van 1 s' "
 if "$JINX" run examples/01_hello_tensor.jnx --timeout 0 >/dev/null 2>&1 && "$JINX" run examples/01_hello_tensor.jnx --max-mem-mb 4096 >/dev/null 2>&1; then echo "PASS  sbox  jinx run --timeout 0 (uit) en --max-mem-mb 4096 draaien een normaal programma gewoon"; rt=$((rt+1)); else bad "timeout 0 / max-mem-mb"; fi
 if "$JINX" run examples/01_hello_tensor.jnx --timeout abc >/dev/null 2>&1; then bad "ongeldige --timeout geaccepteerd"; else echo "PASS  sbox  jinx run --timeout abc wordt geweigerd"; rt=$((rt+1)); fi
 if "$JINX" run examples/03_attention.jnx --max-mem-mb 64 >/dev/null 2>"$T/mem.err"; then bad "geheugenlimiet niet afgedwongen"; cat "$T/mem.err"; else echo "PASS  sbox  jinx run --max-mem-mb 64 stopt een programma met een region van 2 GB (RLIMIT_AS)"; rt=$((rt+1)); fi
+# Region budget: a 2 GB region whose pages are never touched does not raise the resident footprint,
+# so the macOS phys_footprint watchdog cannot see it. The runtime rejects it at region entry via JX_MAX_MEM_MB.
+cat > "$T/untouched.jnx" <<'EOF'
+fn main() {
+    region big(2.GB, @cpu) {
+        let mut a = big.empty<f64>[1024]
+        a[0] = 1.0
+        print("allocated untouched region", a[0])
+    }
+    print("done")
+}
+EOF
+if "$JINX" run "$T/untouched.jnx" --max-mem-mb 64 --timeout 10 >"$T/unt.out" 2>"$T/unt.err"; then bad "regio-budget: ongeraakte region van 2 GB liep door onder --max-mem-mb 64"; cat "$T/unt.out"; elif grep -q "memory limit: region 'big'" "$T/unt.err"; then echo "PASS  sbox  regio-budget: --max-mem-mb 64 weigert een ongeraakte region van 2 GB bij het betreden (JX_MAX_MEM_MB)"; rt=$((rt+1)); else bad "regio-budget: ongeraakte region gestopt, maar niet door het regio-budget"; cat "$T/unt.err"; fi
+if "$JINX" run "$T/untouched.jnx" --timeout 10 2>/dev/null | grep -q 'done' && JX_MAX_MEM_MB=1 "$JINX" run "$T/untouched.jnx" --timeout 10 2>/dev/null | grep -q 'done'; then echo "PASS  sbox  regio-budget: zonder --max-mem-mb geen budget, ook niet via een geerfde JX_MAX_MEM_MB"; rt=$((rt+1)); else bad "regio-budget actief zonder --max-mem-mb"; fi
 if [ $MSVC -eq 0 ]; then
   if "$JINX" run --debug examples/01_hello_tensor.jnx --timeout 20 2>/dev/null | tr -d '\r' | grep -q 'score = 300.0'; then echo "PASS  sbox  jinx run --debug (ASan) werkt onder de sandbox (RLIMIT_AS niet toegepast bij ASan)"; rt=$((rt+1)); else bad "debug onder sandbox"; fi
 fi

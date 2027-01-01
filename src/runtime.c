@@ -175,6 +175,23 @@ typedef struct { void *data; size_t len; const char *dev; int32_t dtype; int32_t
 typedef struct { int32_t kind; int64_t i; uint64_t u; double f; jx_str s; } jx_fmt_arg;
 typedef struct { char *base; size_t cap; size_t used; const char *dev; } jx_region;
 
+/* ---- platform-onafhankelijke geheugenlimiet (--max-mem-mb) ----
+   De sandbox zet JX_MAX_MEM_MB (in MiB) in het kind-proces. Regio's die het totale budget
+   zouden overschrijden worden bij entering geweigerd. Waarom niet alleen RLIMIT_AS /
+   phys_footprint? RLIMIT_AS wordt op macOS niet afgedwongen, en een virtuele, ungeraakte
+   regio (groot malloc, weinig aangeraakte pagina's) ontsnapt aan de phys_footprint-watchdog
+   van de parent. Deze check leest de gedekte regio-grootte daarom direct af bij entering. */
+static JX_THREAD_LOCAL size_t jx_region_total = 0;
+static int64_t jx_mem_limit_bytes_cache = -1;
+static inline int64_t jx_mem_limit_bytes(void) {
+    if (jx_mem_limit_bytes_cache < 0) {
+        const char *e = getenv("JX_MAX_MEM_MB");
+        long long mb = (e && *e) ? atoll(e) : 0;
+        jx_mem_limit_bytes_cache = (mb > 0 && mb <= (1LL << 40)) ? mb * 1024 * 1024 : 0;
+    }
+    return jx_mem_limit_bytes_cache;
+}
+
 /* ---- N9 + N10: thread-local error trapping (shared library) & heap/region cleanup ---- */
 static JX_THREAD_LOCAL void **jx_heap_list = NULL;
 static JX_THREAD_LOCAL size_t jx_heap_len = 0, jx_heap_cap = 0;
@@ -679,9 +696,16 @@ static inline int64_t jx_dot_i(jx_tensor a, jx_tensor b) {
 }
 /* fix 15: reject negative capacities and capacities that do not fit in size_t (32-bit) */
 static inline jx_region jx_region_enter(const char *name, int64_t cap, const char *dev) {
-    (void)name;
     if (cap < 0) jx_fail("negative region capacity");
     if ((uint64_t)cap > (uint64_t)SIZE_MAX) jx_fail("region capacity does not fit in size_t on this platform");
+    int64_t lim = jx_mem_limit_bytes();
+    if (lim > 0 && (int64_t)cap > lim - (int64_t)jx_region_total) {
+        char m[192];
+        snprintf(m, sizeof m, "memory limit: region '%s' of %lld bytes does not fit in the budget of %lld MiB (--max-mem-mb)",
+                 name ? name : "?", (long long)cap, (long long)(lim / (1024 * 1024)));
+        jx_fail(m);
+    }
+    jx_region_total += (size_t)cap;
     jx_region r = { (char *)jx_xmalloc((size_t)cap), (size_t)cap, 0, dev };
 #ifdef JX_SHARED_LIB
     if (jx_region_depth < 64) jx_region_bases[jx_region_depth++] = r.base;
@@ -699,6 +723,7 @@ static inline void jx_region_exit(jx_region *r) {
             }
         }
 #endif
+        if (r->cap <= jx_region_total) jx_region_total -= r->cap;
         free(r->base);
     }
     r->base = NULL; r->cap = 0; r->used = 0;

@@ -282,6 +282,15 @@ mod sys {
 /// Start het programma met limieten en wacht met try_wait() tegen Instant.
 pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
     let mut cmd = Command::new(bin);
+    // Geef de runtime de geheugenlimiet door (JX_MAX_MEM_MB in MiB) zodat regio-allocaties bij
+    // entering afgedwongen worden. Nodig omdat RLIMIT_AS op macOS niet werkt en de
+    // phys_footprint-watchdog virtuele, ungeraakte regio's niet ziet.
+    if lim.max_mem_mb > 0 && !lim.debug {
+        cmd.env("JX_MAX_MEM_MB", lim.max_mem_mb.to_string());
+    } else {
+        // Do not inherit a stray JX_MAX_MEM_MB from the caller's environment.
+        cmd.env_remove("JX_MAX_MEM_MB");
+    }
     sys::prepare(&mut cmd, lim);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
