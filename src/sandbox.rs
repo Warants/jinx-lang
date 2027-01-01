@@ -290,9 +290,12 @@ pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
             }
         }
         #[cfg(target_os = "macos")]
-        let poll_ms = if lim.max_mem_mb > 0 && !lim.debug { 1 } else { 10 };
+        if lim.max_mem_mb > 0 && !lim.debug {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         #[cfg(not(target_os = "macos"))]
-        let poll_ms = 10;
-        std::thread::sleep(Duration::from_millis(poll_ms));
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
