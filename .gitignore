@@ -7,3 +7,9 @@ benchmarks/build/
 benchmarks/integration/build/*.sha256
 benchmarks/results/*.log
 benchmarks/results/last.out
+
+# Generated benchmark build artifacts
+benchmarks/build/
+benchmarks/gguf/build/
+benchmarks/integration/build/
+benchmarks/integration/__pycache__/

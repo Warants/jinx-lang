@@ -137,3 +137,20 @@ Dezelfde benchmark is opnieuw gedraaid op de Apple M2 Max (macOS, Apple clang 21
 | Python + NumPy | 97,8 | binnen rel. tol. 1e-9 |
 
 Blood is ongeveer even snel als Rust, sneller dan C++ en Python + NumPy, en ongeveer 3x langzamer dan JNX op deze Mac. De tabel hierboven in dit bestand blijft de Linux x86_64-meting; die is niet een-op-een vergelijkbaar met deze Mac-meting.
+
+
+## Apple M2 Max — 10-run warm benchmark after runtime optimization (1 January 2027)
+
+Re-run on the same Apple M2 Max (2 warm-up runs + median of 10 runs) after renaming the compiler to `jnx` and adding 4-row micro-blocked tiled `f64` matmul plus typed `f64`/`f32` fast paths for elementwise arithmetic and `silu` in `src/runtime.c` (bit-identical checksum to C++).
+
+| Variant | Flags / version | Median runtime (ms) | Relative to JNX | Checksum |
+|---|---|---:|---:|---|
+| JNX (generated C11) | `clang -std=c11 -O3` (Apple clang 21.0.0) | 14.54 | 1.00x | identical to C++ |
+| Blood 0.0.30 (pre-alpha) | `blood build --release` | 60.51 | 4.16x | within 1e-9 |
+| Rust | `rustc -C opt-level=3` (1.101.0) | 62.63 | 4.31x | within 1e-9 |
+| C++17 | `c++ -std=c++17 -O3` (Apple clang 21.0.0) | 73.80 | 5.08x | reference |
+| Python + NumPy | Python 3.15.2, NumPy 2.6.0 | 90.88 | 6.25x | within 1e-9 |
+
+![Runtime benchmark](../docs/benchmarks/runtime.png)
+
+![Relative runtime](../docs/benchmarks/relative.png)
