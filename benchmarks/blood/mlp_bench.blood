@@ -1,0 +1,115 @@
+// mlp_bench.blood — Blood port of benchmarks/mlp_bench.rs: the same MLP inference step with
+// residual feedback, ITERS times, f64, row-major flat arrays and plain i-j-k matmul loops with
+// an f64 accumulator (no BLAS, no library matmul). Per iteration:
+//     h = silu(x @ w1),  silu(v) = v / (1 + exp(-v))
+//     y = h @ w2
+//     x = x + y * 0.125
+// Deterministic init, then it prints the checksum [x[0], sum(x), sum(x[n]*(n+1))] with 15
+// significant digits, the same %.15g-style line the other benchmarks print.
+namespace mlp_bench
+
+pub const B: u64 = 128
+pub const D: u64 = 256
+pub const H: u64 = 128
+pub const ITERS: u64 = 10
+
+// The C libm exponential — the very function rustc's, clang++'s and the Jinx C11 runtime's
+// binaries call on this machine, so the checksum stays bit-identical to mlp_bench.rs here.
+// (Blood's own std.f64.exp is a within-1-ulp polynomial and lands on different last digits.)
+extern service Libm {
+    fn exp(x: f64) -> f64 = "exp"
+}
+
+/// c[m,n] = a[m,k] @ b[k,n]: i-j-k order, f64 accumulator, row-major flat arrays.
+fn matmul(a: [f64], b: [f64], mut c: [f64], m: u64, k: u64, n: u64) {
+    for i in 0..m {
+        for j in 0..n {
+            let acc: f64 = 0.0
+            for kk in 0..k {
+                acc = acc + a[i * k + kk] * b[kk * n + j]
+            }
+            c[i * n + j] = acc
+        }
+    }
+}
+
+/// Decimal digits of |a| before the point, for a >= 1.
+fn int_digits(a: f64) -> u64 {
+    loop (t: f64 = a, d: u64 = 1) {
+        if t < 10.0 {
+            break d
+        } else {
+            continue(t / 10.0, d + 1)
+        }
+    }
+}
+
+/// Plain decimal text of v with 15 significant digits and trailing zeros trimmed — the %.15g
+/// form of the other benchmarks, for this bench's magnitudes (0.1 <= |v| < 1e15).
+fn fmt_g15(v: f64) -> str {
+    let a = std.f64.abs(v)
+    if a == 0.0 {
+        return "0"
+    }
+    let dec = if a >= 1.0 {
+        let d = int_digits(a)
+        if d >= 15 { 0 } else { 15 - d }
+    } else {
+        15
+    }
+    let out = ""
+    out.push_f64_trimmed(v, dec.to_u8())
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Libm } {
+        let x: Vec<f64> = Vec.filled(B * D, 0.0)
+        let w1: Vec<f64> = Vec.filled(D * H, 0.0)
+        let w2: Vec<f64> = Vec.filled(H * D, 0.0)
+        let h: Vec<f64> = Vec.filled(B * H, 0.0)
+        let y: Vec<f64> = Vec.filled(B * D, 0.0)
+        for i in 0..B {
+            for j in 0..D {
+                x[i * D + j] = ((i * 7 + j * 3) % 17).to_f64() / 16.0 - 0.5
+            }
+        }
+        for i in 0..D {
+            for j in 0..H {
+                w1[i * H + j] = ((i * 5 + j * 11) % 13).to_f64() / 64.0 - 0.09375
+            }
+        }
+        for i in 0..H {
+            for j in 0..D {
+                w2[i * D + j] = ((i * 3 + j * 2) % 11).to_f64() / 64.0 - 0.078125
+            }
+        }
+        for _ in 0..ITERS {
+            matmul(x, w1, mut h, B, D, H)
+            for n in 0..B * H {
+                h[n] = h[n] / (1.0 + Libm.exp(-h[n]))
+            }
+            matmul(h, w2, mut y, B, H, D)
+            for n in 0..B * D {
+                x[n] = x[n] + y[n] * 0.125
+            }
+        }
+        let s: f64 = 0.0
+        let wsum: f64 = 0.0
+        for i in 0..B {
+            for j in 0..D {
+                let v = x[i * D + j]
+                s = s + v
+                wsum = wsum + v * (i * D + j + 1).to_f64()
+            }
+        }
+        let line = "checksum ["
+        line.push(fmt_g15(x[0]))
+        line.push(", ")
+        line.push(fmt_g15(s))
+        line.push(", ")
+        line.push(fmt_g15(wsum))
+        line.push("]\n")
+        std.sys.Stdio.write_out(line)?
+    }
+}

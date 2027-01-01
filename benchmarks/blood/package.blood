@@ -1,0 +1,6 @@
+Package {
+    name: "mlp_bench"
+    version: "0.1.0"
+    entry: "mlp_bench.main"
+    ffi: Ffi { symbols: ["exp"] }
+}

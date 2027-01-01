@@ -162,8 +162,22 @@ JNX wordt alleen vergeleken met **C++**, **Rust**, **Blood** en **Python**. Verg
 | **Python** | productiviteit, leesbaarheid, AI-werk | `benchmarks/mlp_bench.py` (NumPy), zie `benchmarks/RESULTS.md` |
 | **C++** | native snelheid, systems-controle, C-ABI | `benchmarks/mlp_bench.cpp`, zie `benchmarks/RESULTS.md` |
 | **Rust** | geheugenveiligheid zonder garbage collector | `benchmarks/mlp_bench.rs`, zie `benchmarks/RESULTS.md` |
-| **Blood** | geheugenveiligheid zonder garbage collector en zonder lifetime-annotaties; compileert naar native code en WebAssembly | nog geen Blood-versie van de benchmark en geen gemeten Blood-cijfers in deze repo |
+| **Blood** | geheugenveiligheid zonder garbage collector en zonder lifetime-annotaties; compileert naar native code en WebAssembly | `benchmarks/blood/mlp_bench.blood`; gemeten op de Apple M2 Max, zie `benchmarks/results/macos_m2_2027-01-01/` |
 
 ## 10. Kerntaal
 
 JNX houdt de kerntaal: types, functies, structs, regions, `result`/fouten, tensors en `@` matmul, `@cpu`/`@gpu` met de Metal-backend, kernels, `extern "C"`/`unsafe`, `include`, string-basisbewerkingen (`print`, `region.format`, `+`, `==`, `.len`), sandbox/limieten, build-targets (shared/wasm/riscv64) en pack/sign/verify.
+
+### Gemeten op de Apple M2 Max (1 januari 2027), inclusief Blood
+
+Zelfde MLP-benchmark en methode als `benchmarks/RESULTS.md` (mediaan van 3 runs). Details: `benchmarks/results/macos_m2_2027-01-01/README.md`.
+
+| Variant | Vlaggen | Mediaan runtime (ms) |
+|---|---|---:|
+| JNX (gegenereerde C11) | `clang -std=c11 -O3` | 21,3 |
+| Blood 0.0.30 (pre-alpha) | `blood build --release` | 63,1 |
+| Rust | `rustc -C opt-level=3` | 64,7 |
+| C++17 | `c++ -std=c++17 -O3` | 76,2 |
+| Python + NumPy | standaard | 97,8 |
+
+Eerlijk gezegd: Blood is ongeveer even snel als Rust, sneller dan C++ -O3 en Python + NumPy, en ongeveer 3x langzamer dan de door JNX gegenereerde C met clang -O3. Blood 0.0.30 is pre-alpha. Alle checksums komen overeen binnen de relatieve tolerantie van 1e-9. Deze Mac-cijfers zijn niet een-op-een vergelijkbaar met de Linux-cijfers in `benchmarks/RESULTS.md`.

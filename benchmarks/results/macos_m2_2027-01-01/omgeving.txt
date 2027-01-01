@@ -1,0 +1,23 @@
+datum: 2027-01-01 21:39 CET
+cpu: Apple M2 Max (12 logische CPUs)
+os: Darwin 25.6.0 arm64
+cc: Apple clang version 21.0.0 (clang-2100.1.1.101)
+c++: Apple clang version 21.0.0 (clang-2100.1.1.101)
+rustc: rustc 1.101.0 (4fe83d837 2026-12-22) (Homebrew)
+python: Python 3.15.2 (/tmp/bloodcmp/venv/bin/python)
+numpy: 2.6.0
+blood: blood 0.0.30 (#76630ce8, store vintage #0a10e4f8)
+jinx_frontend_s (mediaan van 5x jinx ir): 0.02272737503517419
+jinx_codegen_via_aftrek_s (wandtijd emit-c - cc -O3 - runtime; binnen meetruis): -0.4200515410385579
+python_import_numpy_s (mediaan van 3): 0.071644
+python_start_s (mediaan van 3): 0.019110
+jinx_run_emitc_wall_s: 0.022913374938070774
+cc_O2_op_gegenereerde_C_s: 0.3139039159286767
+cc_O3_op_gegenereerde_C_s: 0.42099191597662866
+clang_O3_op_gegenereerde_C_s: 0.4224729159614071
+clang: Apple clang version 21.0.0 (clang-2100.1.1.101)
+bronbestand_bytes: jnx=1594 cpp=1804 rs=1764 py=1079 blood=3686 gegenereerde_c=60628
+nvidia-smi: niet aanwezig
+nvcc: niet aanwezig
+mojo: niet aanwezig
+checksums_alle_gelijk: 1

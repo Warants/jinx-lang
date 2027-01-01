@@ -123,3 +123,17 @@ Optimalisatie: `jinx run` gebruikt nu `-O3` (MSVC blijft `/O2`), en `jx_matmul` 
 Checksum vóór en ná identiek: `[-0.484567265835795, -0.446649884426798, -4344.68062468107]`. Alles gemeten op de Linux-box. macOS M2 Max en Windows zijn niet uitgevoerd; `x86_64-w64-mingw32-gcc -O3` compileert de gegenereerde C wel schoon (cross-compile, niet uitgevoerd).
 
 Integratie-benchmarks: zie `integration/INTEGRATION_RESULTS.md`.
+
+## Apple M2 Max met Blood (1 januari 2027)
+
+Dezelfde benchmark is opnieuw gedraaid op de Apple M2 Max (macOS, Apple clang 21.0.0, rustc 1.101.0, Python 3.15.2 + NumPy 2.6.0), nu met een Blood-versie: `benchmarks/blood/mlp_bench.blood` (Blood 0.0.30, pre-alpha, `blood build --release`). De Blood-port rekent hetzelfde als `mlp_bench.rs` en gebruikt dezelfde i-j-k-matmul. Volledige uitvoer en toelichting: `results/macos_m2_2027-01-01/`.
+
+| Variant | Mediaan runtime (ms) | Checksum |
+|---|---:|---|
+| JNX (gegenereerde C11, clang -O3) | 21,3 | identiek aan C++ |
+| Blood 0.0.30 (`blood build --release`) | 63,1 | binnen rel. tol. 1e-9 |
+| Rust (`rustc -C opt-level=3`) | 64,7 | binnen rel. tol. 1e-9 |
+| C++17 (clang++ -O3) | 76,2 | referentie |
+| Python + NumPy | 97,8 | binnen rel. tol. 1e-9 |
+
+Blood is ongeveer even snel als Rust, sneller dan C++ en Python + NumPy, en ongeveer 3x langzamer dan JNX op deze Mac. De tabel hierboven in dit bestand blijft de Linux x86_64-meting; die is niet een-op-een vergelijkbaar met deze Mac-meting.
