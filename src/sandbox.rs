@@ -143,7 +143,44 @@ mod sys {
             rest: [0; 10],
         };
         let rc = unsafe { proc_pid_rusage(pid as i32, RUSAGE_INFO_V2, &mut info) };
-        if rc == 0 { Some(info.phys_footprint) } else { None }
+        if rc == 0 {
+            return Some(info.phys_footprint.max(info.resident_size));
+        }
+        // Fallback when rusage is unavailable: resident size from proc_pidinfo.
+        #[repr(C)]
+        struct ProcTaskInfo {
+            virtual_size: u64,
+            resident_size: u64,
+            total_user: u64,
+            total_system: u64,
+            threads_user: u64,
+            threads_system: u64,
+            policy: i32,
+            faults: i32,
+            pageins: i32,
+            cow_faults: i32,
+            messages_sent: i32,
+            messages_received: i32,
+            syscalls_mach: i32,
+            syscalls_unix: i32,
+            csw: i32,
+            threadnum: i32,
+            numrunning: i32,
+            priority: i32,
+        }
+        const PROC_PIDTASKINFO: i32 = 4;
+        #[link(name = "proc")]
+        extern "C" {
+            fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut ProcTaskInfo, buffersize: i32) -> i32;
+        }
+        let mut task = ProcTaskInfo {
+            virtual_size: 0, resident_size: 0, total_user: 0, total_system: 0,
+            threads_user: 0, threads_system: 0, policy: 0, faults: 0, pageins: 0,
+            cow_faults: 0, messages_sent: 0, messages_received: 0, syscalls_mach: 0,
+            syscalls_unix: 0, csw: 0, threadnum: 0, numrunning: 0, priority: 0,
+        };
+        let n = unsafe { proc_pidinfo(pid as i32, PROC_PIDTASKINFO, 0, &mut task, std::mem::size_of::<ProcTaskInfo>() as i32) };
+        if n > 0 { Some(task.resident_size) } else { None }
     }
 
     pub fn kill_tree(child: &mut Child) {
@@ -257,6 +294,22 @@ pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
     let start = Instant::now();
     let deadline = if lim.timeout_s > 0 { Some(Duration::from_secs(lim.timeout_s)) } else { None };
     loop {
+        // Sample before try_wait so a short-lived allocation is still visible on macOS.
+        #[cfg(target_os = "macos")]
+        if lim.max_mem_mb > 0 && !lim.debug {
+            if let Some(bytes) = sys::phys_footprint(child.id()) {
+                let cap = lim.max_mem_mb.saturating_mul(1024 * 1024);
+                if bytes >= cap {
+                    sys::kill_tree(&mut child);
+                    let _ = child.wait();
+                    drop(job);
+                    return RunOutcome::Failed(format!(
+                        "jinx run: geheugenlimiet van {} MiB overschreden (macOS phys_footprint {} bytes; RLIMIT_AS wordt op macOS niet afgedwongen)",
+                        lim.max_mem_mb, bytes
+                    ));
+                }
+            }
+        }
         match child.try_wait() {
             Ok(Some(st)) => { drop(job); return RunOutcome::Exited(st); }
             Ok(None) => {}
@@ -270,23 +323,6 @@ pub fn run_limited(bin: &std::path::Path, lim: &Limits) -> RunOutcome {
                 let _ = child.wait();
                 drop(job);
                 return RunOutcome::Timeout;
-            }
-        }
-        // macOS cannot enforce RLIMIT_AS. Sample phys_footprint and stop the process group
-        // when it exceeds --max-mem-mb. Poll quickly so a short allocation is still observed.
-        #[cfg(target_os = "macos")]
-        if lim.max_mem_mb > 0 && !lim.debug {
-            if let Some(bytes) = sys::phys_footprint(child.id()) {
-                let cap = lim.max_mem_mb.saturating_mul(1024 * 1024);
-                if bytes > cap {
-                    sys::kill_tree(&mut child);
-                    let _ = child.wait();
-                    drop(job);
-                    return RunOutcome::Failed(format!(
-                        "jinx run: geheugenlimiet van {} MiB overschreden (macOS phys_footprint {} bytes; RLIMIT_AS wordt op macOS niet afgedwongen)",
-                        lim.max_mem_mb, bytes
-                    ));
-                }
             }
         }
         #[cfg(target_os = "macos")]

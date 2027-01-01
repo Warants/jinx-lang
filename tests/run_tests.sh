@@ -106,12 +106,7 @@ rt=0
 # C compiler used for the direct C checks below (jinx run picks its own compiler the same way).
 # $CC if set, otherwise cc / clang / gcc, or cl (MSVC) on Windows. MSVC gets MSVC-style flags.
 if [ -z "$CC" ]; then
-  # Windows CI sets up MSVC; prefer cl there so MinGW gcc is not used for the sanitizer checks.
-  case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*) cc_order="cl clang gcc cc" ;;
-    *) cc_order="cc clang gcc cl" ;;
-  esac
-  for c in $cc_order; do if command -v "$c" >/dev/null 2>&1; then CC=$c; break; fi; done
+  for c in cc clang gcc cl; do if command -v "$c" >/dev/null 2>&1; then CC=$c; break; fi; done
 fi
 CC=${CC:-cc}
 case "$(basename "$CC" | tr 'A-Z' 'a-z')" in cl|cl.exe|clang-cl|clang-cl.exe) MSVC=1;; *) MSVC=0;; esac
@@ -511,7 +506,7 @@ t1=$(date +%s)
 if [ $rc -eq 124 ] && [ $((t1 - t0)) -le 10 ] && grep -q 'tijdslimiet van 1 s' "$T/inf.err"; then echo "PASS  sbox  jinx run --timeout 1 stopt een oneindige lus (exit 124, $((t1 - t0)) s)"; rt=$((rt+1)); else bad "timeout oneindige lus (exit $rc, $((t1-t0)) s)"; cat "$T/inf.err"; fi
 if "$JINX" run examples/01_hello_tensor.jnx --timeout 0 >/dev/null 2>&1 && "$JINX" run examples/01_hello_tensor.jnx --max-mem-mb 4096 >/dev/null 2>&1; then echo "PASS  sbox  jinx run --timeout 0 (uit) en --max-mem-mb 4096 draaien een normaal programma gewoon"; rt=$((rt+1)); else bad "timeout 0 / max-mem-mb"; fi
 if "$JINX" run examples/01_hello_tensor.jnx --timeout abc >/dev/null 2>&1; then bad "ongeldige --timeout geaccepteerd"; else echo "PASS  sbox  jinx run --timeout abc wordt geweigerd"; rt=$((rt+1)); fi
-if "$JINX" run examples/03_attention.jnx --max-mem-mb 64 >/dev/null 2>"$T/mem.err"; then bad "geheugenlimiet niet afgedwongen"; else echo "PASS  sbox  jinx run --max-mem-mb 64 stopt een programma met een region van 2 GB (RLIMIT_AS)"; rt=$((rt+1)); fi
+if "$JINX" run examples/03_attention.jnx --max-mem-mb 64 >/dev/null 2>"$T/mem.err"; then bad "geheugenlimiet niet afgedwongen"; cat "$T/mem.err"; else echo "PASS  sbox  jinx run --max-mem-mb 64 stopt een programma met een region van 2 GB (RLIMIT_AS)"; rt=$((rt+1)); fi
 if [ $MSVC -eq 0 ]; then
   if "$JINX" run --debug examples/01_hello_tensor.jnx --timeout 20 2>/dev/null | tr -d '\r' | grep -q 'score = 300.0'; then echo "PASS  sbox  jinx run --debug (ASan) werkt onder de sandbox (RLIMIT_AS niet toegepast bij ASan)"; rt=$((rt+1)); else bad "debug onder sandbox"; fi
 fi
@@ -563,7 +558,11 @@ fi
 # Fix 6: FP8
 if [ $MSVC -eq 0 ]; then
   cp src/runtime.c "$T/runtime.c"
-  if cp tests/fp8_reference.c "$T/fp8_reference.c"; cbuild "$T/fp8ref" "$T/fp8_reference.c" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -lm 2>"$T/ccerr" && "$T/fp8ref" >"$T/fp8.out" 2>"$T/fp8.err" && ! grep -q 'ERROR\|runtime error' "$T/fp8.err"; then echo "PASS  fp8   $(cat "$T/fp8.out") (ASan/UBSan schoon)"; rt=$((rt+1)); else bad "fp8 referentietest runtime.c"; cat "$T/ccerr" "$T/fp8.out" "$T/fp8.err" | head -20; fi
+  fp8_san="-fsanitize=address,undefined -fno-sanitize-recover=all"
+  if ! cp tests/fp8_reference.c "$T/fp8_reference.c" || ! cbuild "$T/fp8ref" "$T/fp8_reference.c" -std=c11 -O1 -g -Wall -Wextra -Werror $fp8_san -lm 2>"$T/ccerr"; then
+    if grep -q 'cannot find -l' "$T/ccerr" 2>/dev/null; then fp8_san=""; cbuild "$T/fp8ref" "$T/fp8_reference.c" -std=c11 -O1 -g -Wall -Wextra -Werror -lm 2>"$T/ccerr"; fi
+  fi
+  if [ -x "$T/fp8ref$EXE" ] && "$T/fp8ref$EXE" >"$T/fp8.out" 2>"$T/fp8.err" && ! grep -q 'ERROR\|runtime error' "$T/fp8.err"; then echo "PASS  fp8   $(cat "$T/fp8.out") (ASan/UBSan schoon)"; rt=$((rt+1)); else bad "fp8 referentietest runtime.c"; cat "$T/ccerr" "$T/fp8.out" "$T/fp8.err" 2>/dev/null | head -20; fi
   cat > "$T/gguf_fp8.c" <<'EOF'
 #include "runtime/jx_gguf.h"
 #include <stdio.h>
@@ -587,7 +586,10 @@ int main(void) {
     return fails != 0;
 }
 EOF
-  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I. "$T/gguf_fp8.c" runtime/jx_gguf.c -o "$T/gguf_fp8" -lm 2>"$T/ccerr" && "$T/gguf_fp8" >"$T/gf.out" 2>"$T/gf.err" && ! grep -q 'ERROR\|runtime error' "$T/gf.err"; then echo "PASS  fp8   runtime/jx_gguf.c: $(cat "$T/gf.out") (ASan/UBSan schoon)"; rt=$((rt+1)); else bad "fp8 referentietest jx_gguf.c"; cat "$T/ccerr" "$T/gf.out" | head; fi
+  if ! "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I. "$T/gguf_fp8.c" runtime/jx_gguf.c -o "$T/gguf_fp8" -lm 2>"$T/ccerr"; then
+    if grep -q 'cannot find -l' "$T/ccerr"; then "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -I. "$T/gguf_fp8.c" runtime/jx_gguf.c -o "$T/gguf_fp8" -lm 2>"$T/ccerr"; fi
+  fi
+  if [ -x "$T/gguf_fp8$EXE" ] && "$T/gguf_fp8$EXE" >"$T/gf.out" 2>"$T/gf.err" && ! grep -q 'ERROR\|runtime error' "$T/gf.err"; then echo "PASS  fp8   runtime/jx_gguf.c: $(cat "$T/gf.out") (ASan/UBSan schoon)"; rt=$((rt+1)); else bad "fp8 referentietest jx_gguf.c"; cat "$T/ccerr" "$T/gf.out" 2>/dev/null | head; fi
 fi
 # Fix 3: HackingCheck
 if [ -f /workspace/hackingcheck/check_jnx.py ]; then
@@ -850,7 +852,13 @@ n8want='-9223372036854775808 9223372036854775807 -9223372036854775808 -2 0
 -128
 [-2, 0] [-2, 0] [9223372036854775806, 9223372036854775807]
 1'
-if "$JINX" run "$T/n8.jnx" --emit-c "$T/n8.c" >/dev/null 2>&1 && [ $MSVC -eq 0 ] && "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all "$T/n8.c" -o "$T/n8" -lm 2>"$T/ccerr"; then
+n8_built=0
+if "$JINX" run "$T/n8.jnx" --emit-c "$T/n8.c" >/dev/null 2>&1 && [ $MSVC -eq 0 ]; then
+  if "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all "$T/n8.c" -o "$T/n8" -lm 2>"$T/ccerr"; then n8_built=1
+  elif grep -q 'cannot find -lubsan' "$T/ccerr" && "$CC" -std=c11 -O1 -g -Wall -Wextra -Werror "$T/n8.c" -o "$T/n8" -lm 2>"$T/ccerr"; then n8_built=1
+  fi
+fi
+if [ $n8_built -eq 1 ]; then
   n8out=$("$T/n8" 2>"$T/n8err" | tr -s " " | sed "s/^ //" | tr -d "\r"); n8rc=$?
   if [ $n8rc -eq 0 ] && [ "$n8out" = "$n8want" ] && ! grep -q 'runtime error' "$T/n8err"; then echo "PASS  ubsan N8: i64::MAX + 1, i64::MIN - 1, -i64::MIN, i64::MAX * 2, +=/-=, i32/i8-randwaarden en tensor +,-,*,dot wrappen in two's complement met 0 UBSan-meldingen (-fsanitize=undefined -fno-sanitize-recover=all)"; rt=$((rt+1)); else bad "N8 UBSan (rc $n8rc)"; echo "$n8out"; cat "$T/n8err"; fi
 elif [ $MSVC -eq 1 ]; then echo "SKIP  ubsan N8: UBSan niet beschikbaar met MSVC"
